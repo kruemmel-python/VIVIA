@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>VIVIA · Erst erleben. Dann navigieren.</title>
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.168.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.168.0/examples/jsm/"
+      }
+    }
+  </script>
+  <link rel="stylesheet" href="mobile.css" />
+</head>
+<body>
+  <!-- VIVIA Startbild (Splash Screen) -->
+  <div id="viviaSplash" class="vivia-splash">
+    <img src="assets/vivia_splash.png" alt="VIVIA · Erst erleben. Dann navigieren." />
+  </div>
+
+  <!-- Fullscreen 3D Geographic Map -->
+  <div id="geoMap"></div>
+
+  <!-- Phase 0 / Idle: Google-Maps-Style Floating Search Bar -->
+  <div id="searchOverlay" class="search-overlay">
+    <div class="search-card">
+      <div class="search-row">
+        <span class="pin-dot start-dot"></span>
+        <input id="originInput" type="text" value="Mein Standort (GPS)" placeholder="Start (oder Mein Standort)" />
+      </div>
+      <div class="search-divider"></div>
+      <div class="search-row">
+        <span class="pin-dot dest-dot"></span>
+        <input id="destInput" type="text" value="Halle (Saale) Hauptbahnhof" placeholder="Ort suchen oder Ziel eingeben…" />
+        <button id="btnExplore" class="btn-explore" title="Ort auf Karte besuchen &amp; erkunden">🔍</button>
+        <button id="btnGo" class="btn-go">Starten</button>
+      </div>
+    </div>
+
+    <div id="searchResults" class="search-results hidden"></div>
+
+    <div class="mode-chips">
+      <button class="mode-chip active" data-vehicle="auto">🚗 Auto</button>
+      <button class="mode-chip" data-vehicle="bike">🚲 Fahrrad</button>
+      <button class="mode-chip" data-vehicle="pedestrian">🚶 Fußgänger</button>
+    </div>
+  </div>
+
+  <!-- Phase 1: TATARUS Virtual Test-Drive Running Pill -->
+  <div id="simOverlay" class="sim-overlay hidden">
+    <div class="sim-spinner"></div>
+    <div>
+      <div class="sim-title">VIVIA Virtuelle Probefahrt läuft…</div>
+      <div id="simSub" class="sim-sub">Prüfe alle Alternativrouten zeitabhängig inkl. Wetter &amp; Verkehr</div>
+    </div>
+  </div>
+
+  <!-- Phase 3: Active Turn-by-Turn Navigation Top Banner (Google Maps style) -->
+  <div id="navTopBanner" class="nav-top-banner hidden">
+    <div class="nav-arrow">↱</div>
+    <div class="nav-instr-wrap">
+      <div id="navInstruction" class="nav-instr">Weiter auf B6</div>
+      <div id="navNextSub" class="nav-sub">VIVIA überwacht Verkehr voraus</div>
+    </div>
+    <button id="btnMute" class="icon-btn" title="Sprachausgabe">🔊</button>
+  </div>
+
+  <!-- Floating Alert Toast (auto-dismiss) -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Right-Side Floating Action Buttons -->
+  <div class="fab-stack">
+    <button id="fabTheme" class="fab" title="Kartenmodus wechseln">🗺</button>
+    <button id="fabCam" class="fab" title="2D / 3D Kamera">3D</button>
+    <button id="fabStreet" class="fab" title="Street-View öffnen">👁</button>
+    <button id="fabGps" class="fab" title="Mein Standort">◎</button>
+    <button id="fabKey" class="fab" title="TomTom Live-API Key">🔑</button>
+    <button id="fabSettings" class="fab" title="Einstellungen &amp; App-Info">⚙</button>
+  </div>
+
+  <!-- Mobile Street-View Card (3D Ego-View + Geotagged Street Photos) -->
+  <div id="svCard" class="sv-card hidden">
+    <div class="sv-top">
+      <div>
+        <div class="sv-title">👁 VIVIA Street-View</div>
+        <div id="svPlace" class="sv-sub">Straßenansicht</div>
+      </div>
+      <button id="btnSvClose" class="btn-secondary sv-close">✕</button>
+    </div>
+    <div class="sv-img-box">
+      <img id="svImg" class="sv-img hidden" alt="Straßenfoto" />
+      <div id="svEmpty" class="sv-empty">3D-Straßenansicht aktiv (80° Neigung) · Keine Straßenfotos im direkten Umkreis.</div>
+    </div>
+    <div id="svCaption" class="sv-cap"></div>
+    <div class="sv-btns">
+      <button id="btnSvRotL" class="sv-btn">↺ -45°</button>
+      <button id="btnSvRotR" class="sv-btn">↻ +45°</button>
+      <button id="btnSvPrev" class="sv-btn">◀</button>
+      <button id="btnSvNext" class="sv-btn">▶</button>
+      <a id="btnSvGoogle" class="sv-btn sv-a" target="_blank" rel="noopener">🌐 360°</a>
+    </div>
+  </div>
+
+  <!-- Phase 2: Route Selection Bottom Sheet (shown AFTER TATARUS simulation!) -->
+  <div id="routeSheet" class="bottom-sheet hidden">
+    <div class="sheet-handle"></div>
+    <div class="sheet-header">
+      <div>
+        <div class="sheet-title">VIVIA – Getestete Routen</div>
+        <div id="sheetMeta" class="sheet-meta">Virtuelle Probefahrt abgeschlossen</div>
+      </div>
+      <div class="sheet-badges">
+        <span id="badgeWeather" class="pill pill-cyan">Wetter</span>
+        <span id="badgeTraffic" class="pill pill-gray">Verkehr</span>
+      </div>
+    </div>
+
+    <div id="briefingBox" class="briefing-box"></div>
+    <div id="dwdBox" class="dwd-box hidden"></div>
+    <div id="routeList" class="route-list"></div>
+
+    <div class="sheet-footer">
+      <label class="demo-toggle">
+        <input type="checkbox" id="chkDemoDrive" checked />
+        <span>Simulierte GPS-Fahrt (für Test)</span>
+      </label>
+      <div class="sheet-actions">
+        <button id="btnCancelSheet" class="btn-secondary">Zurück</button>
+        <button id="btnStartNav" class="btn-nav-start">▶ Navigation starten</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Phase 3: Active Navigation Bottom Bar -->
+  <div id="navBottomBar" class="nav-bottom-bar hidden">
+    <div class="nav-metrics">
+      <strong id="navEta">39 min</strong>
+      <span id="navDistSpeed">42.0 km · 0 km/h</span>
+    </div>
+    <button id="btnStopNav" class="btn-stop">Beenden</button>
+  </div>
+
+  <!-- Settings & About Modal (Developer Info + eSpeak NG / Android TTS Voices) -->
+  <div id="settingsModal" class="modal hidden">
+    <div class="modal-box settings-box">
+      <div class="sv-top">
+        <h3>⚙ Einstellungen &amp; Info</h3>
+        <button id="btnSettingsClose" class="btn-secondary sv-close">✕</button>
+      </div>
+
+      <div class="about-card">
+        <div class="about-title">VIVIA</div>
+        <div class="about-sub">Erst erleben. Dann navigieren. · Powered by TATARUS</div>
+        <div class="about-row"><span>Developer:</span><strong>Ralf Krümmel</strong></div>
+        <div class="about-row">
+          <span>GitHub:</span>
+          <a href="https://github.com/kruemmel-python" class="about-link">github.com/kruemmel-python</a>
+        </div>
+        <div class="about-row">
+          <span>eSpeak NG:</span>
+          <a href="https://github.com/espeak-ng/espeak-ng" class="about-link">espeak-ng/espeak-ng</a>
+        </div>
+      </div>
+
+      <div class="tts-box">
+        <div class="tts-title">🔊 TTS-Engine &amp; Stimmen</div>
+        <label class="tts-lbl">TTS-Engine (Android / eSpeak NG)
+          <select id="ttsEngineSelect"></select>
+        </label>
+        <div id="espeakStatus" class="tts-hint">Lade installierte TTS-Engines…</div>
+        <label class="tts-lbl">Stimme
+          <select id="ttsVoiceSelect"></select>
+        </label>
+        <div class="tts-sliders">
+          <label class="tts-lbl">Tempo: <strong id="ttsRateVal">1.0x</strong>
+            <input id="ttsRateRange" type="range" min="0.6" max="1.6" step="0.05" value="1.0" />
+          </label>
+          <label class="tts-lbl">Tonhöhe: <strong id="ttsPitchVal">1.0</strong>
+            <input id="ttsPitchRange" type="range" min="0.6" max="1.5" step="0.05" value="1.0" />
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button id="btnTestTts" class="btn-secondary">🔊 Testen</button>
+          <button id="btnSaveTts" class="btn-nav-start">Speichern</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TomTom API Key Modal -->
+  <div id="keyModal" class="modal hidden">
+    <div class="modal-box">
+      <h3>TomTom Live-Verkehrsdaten</h3>
+      <p>Gib deinen kostenlosen TomTom API-Key ein, um echte Live-Verkehrsgeschwindigkeiten entlang jeder Route zu aktivieren.</p>
+      <input id="keyInput" type="password" placeholder="TomTom API-Key…" />
+      <div class="modal-actions">
+        <button id="btnKeyClose" class="btn-secondary">Abbrechen</button>
+        <button id="btnKeySave" class="btn-nav-start">Speichern</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="mobile_app.js"></script>
+</body>
+</html>

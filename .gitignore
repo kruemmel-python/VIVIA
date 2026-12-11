@@ -1,0 +1,26 @@
+# Build & IDE artifacts
+.gradle/
+build/
+**/build/
+local.properties
+*.apk
+*.aab
+*.exe
+*.o
+*.obj
+*.log
+*.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Runtime & user state
+data/
+**/data/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

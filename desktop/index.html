@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VIVIA · Erst erleben. Dann navigieren. (Powered by TATARUS)</title>
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.168.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.168.0/examples/jsm/"
+      }
+    }
+  </script>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- VIVIA Animated Splash Screen -->
+  <div id="viviaSplash" class="vivia-splash" title="Klicken zum Überspringen">
+    <img src="assets/vivia_splash.png" alt="VIVIA · Erst erleben. Dann navigieren." />
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">V</div>
+      <div>
+        <h1>VIVIA</h1>
+        <p class="subtitle">Erst erleben. Dann navigieren. · Powered by TATARUS C++20 SDK</p>
+      </div>
+    </div>
+
+    <div class="route-inputs">
+      <div class="input-group">
+        <label for="originInput">Start</label>
+        <input id="originInput" type="text" value="Leipzig Hauptbahnhof" />
+      </div>
+      <span class="arrow-sep">→</span>
+      <div class="input-group">
+        <label for="destInput">Ziel / Ort erkunden</label>
+        <div class="input-with-btn">
+          <input id="destInput" type="text" value="Halle (Saale) Hauptbahnhof" />
+          <button id="btnExplorePlace" class="btn btn-ghost" title="Ort auf Karte besuchen &amp; Umgebung erkunden">🔍</button>
+        </div>
+      </div>
+      <div class="input-group">
+        <label for="scenarioSelect">Strecke / Szenario</label>
+        <select id="scenarioSelect">
+          <option value="leipzig_halle_rush">Leipzig → Halle · Berufsverkehr (Sim.)</option>
+          <option value="leipzig_halle_live">Leipzig → Halle · Live-Daten (ohne Stau-Sim.)</option>
+          <option value="leipzig_halle_sunday">Leipzig → Halle · Sonntag (Frei)</option>
+          <option value="leipzig_dresden">Leipzig → Dresden · A14 / A4</option>
+          <option value="berlin_potsdam">Berlin → Potsdam · Stadt &amp; Umland</option>
+        </select>
+      </div>
+      <div class="input-group">
+        <label for="vehicleSelect">3D-Modell &amp; Profil</label>
+        <select id="vehicleSelect">
+          <option value="auto">🚗 Auto (TATARUS_AUTO)</option>
+          <option value="bike">🚲 Fahrrad (TATARUS_BIKE)</option>
+          <option value="pedestrian">🚶 Fußgänger (TATARUS_PEDESTRIAN)</option>
+        </select>
+      </div>
+      <div class="input-group">
+        <label for="trafficModeSelect">Verkehrsdaten</label>
+        <select id="trafficModeSelect">
+          <option value="live" selected>Live (TomTom)</option>
+          <option value="sim_rush">TomTom + Stau-Simulation</option>
+          <option value="sim_calm">Sim. Freie Fahrt</option>
+        </select>
+      </div>
+      <button id="btnEvaluate" class="btn btn-primary">Virtuelle Probefahrt</button>
+    </div>
+  </header>
+
+  <section class="context-bar">
+    <div class="ctx-item">
+      <label for="weekdaySelect">Wochentag (TACMR)</label>
+      <select id="weekdaySelect">
+        <option value="0">Montag</option>
+        <option value="1">Dienstag</option>
+        <option value="2" selected>Mittwoch</option>
+        <option value="3">Donnerstag</option>
+        <option value="4">Freitag</option>
+        <option value="5">Samstag</option>
+        <option value="6">Sonntag</option>
+      </select>
+    </div>
+    <div class="ctx-item">
+      <label for="hourRange">Uhrzeit: <strong id="hourVal">08:15</strong></label>
+      <input id="hourRange" type="range" min="0" max="23.5" step="0.25" value="8.25" />
+    </div>
+    <div class="ctx-item">
+      <label for="precipRange">Niederschlag: <strong id="precipVal">10%</strong></label>
+      <input id="precipRange" type="range" min="0" max="1" step="0.05" value="0.10" />
+    </div>
+    <div class="ctx-item">
+      <label for="visRange">Sichtweite: <strong id="visVal">90%</strong></label>
+      <input id="visRange" type="range" min="0.15" max="1" step="0.05" value="0.90" />
+    </div>
+    <div class="ctx-actions">
+      <button id="btnSettings" class="btn btn-ghost" title="Einstellungen, TTS-Stimmen & App-Info">⚙ Einstellungen</button>
+      <button id="btnApiKey" class="btn btn-ghost" title="TomTom Traffic API-Key für echte Live-Verkehrsdaten konfigurieren">🔑 Live-API</button>
+      <button id="btnInjectJam" class="btn btn-warn" title="Verkehrsstörung auf Route A simulieren">+ Störung Route A</button>
+      <button id="btnReset" class="btn btn-ghost">Reset</button>
+    </div>
+  </section>
+
+  <!-- Settings & App Info Modal (Developer Info + eSpeak NG / TTS Voice Config) -->
+  <div id="settingsModal" class="modal hidden">
+    <div class="modal-box modal-wide">
+      <div class="sv-header">
+        <h3>⚙ Einstellungen &amp; Über VIVIA</h3>
+        <button id="btnCloseSettings" class="btn btn-small">✕</button>
+      </div>
+
+      <div class="about-card">
+        <div class="about-title">VIVIA</div>
+        <div class="about-sub">Erst erleben. Dann navigieren. · Powered by TATARUS C++20 SDK</div>
+        <div class="about-row"><span>Developer:</span><strong>Ralf Krümmel</strong></div>
+        <div class="about-row">
+          <span>GitHub:</span>
+          <a href="https://github.com/kruemmel-python" target="_blank" rel="noopener" class="about-link">github.com/kruemmel-python (Ralf Krümmel)</a>
+        </div>
+        <div class="about-row">
+          <span>TTS Open-Source:</span>
+          <a href="https://github.com/espeak-ng/espeak-ng" target="_blank" rel="noopener" class="about-link">espeak-ng/espeak-ng</a>
+        </div>
+      </div>
+
+      <div class="tts-settings-box">
+        <h4>🔊 Sprachausgabe (TTS-Engine &amp; Stimmen)</h4>
+        <div class="tts-field">
+          <label for="ttsEngineSelect">TTS-Engine</label>
+          <select id="ttsEngineSelect">
+            <option value="auto">Automatisch (Piper Neural / System)</option>
+            <option value="espeak-ng">eSpeak NG (Open Source, 100+ Sprachen)</option>
+            <option value="browser">System / Browser-Stimmen</option>
+          </select>
+        </div>
+        <div id="espeakHint" class="tts-hint">Prüfe eSpeak NG Status…</div>
+        <div class="tts-field">
+          <label for="ttsVoiceSelect">Stimme</label>
+          <select id="ttsVoiceSelect"></select>
+        </div>
+        <div class="tts-sliders">
+          <div>
+            <label for="ttsRateRange">Tempo: <strong id="ttsRateVal">1.0x</strong></label>
+            <input id="ttsRateRange" type="range" min="0.6" max="1.6" step="0.05" value="1.0" />
+          </div>
+          <div>
+            <label for="ttsPitchRange">Tonhöhe: <strong id="ttsPitchVal">1.0</strong></label>
+            <input id="ttsPitchRange" type="range" min="0.6" max="1.5" step="0.05" value="1.0" />
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button id="btnTestVoice" class="btn btn-accent">🔊 Stimme testen</button>
+          <button id="btnSaveSettings" class="btn btn-primary">Speichern</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Traffic API Key Modal -->
+  <div id="apiKeyModal" class="modal hidden">
+    <div class="modal-box">
+      <h3>Live-Verkehrsdaten konfigurieren (TomTom Traffic API)</h3>
+      <p class="modal-desc">
+        Für echte Live-Verkehrsgeschwindigkeiten, Staus und Baustellen entlang jeder eingegebenen Strecke kannst du hier deinen kostenlosen TomTom Developer API-Key hinterlegen (wird nur lokal im Browser gespeichert).
+      </p>
+      <input id="tomtomKeyInput" type="password" placeholder="TomTom API-Key eingeben (leer lassen zum Löschen)…" />
+      <div class="modal-actions">
+        <button id="btnSaveApiKey" class="btn btn-primary">Speichern &amp; Live-Daten laden</button>
+        <button id="btnCloseApiKey" class="btn btn-ghost">Abbrechen</button>
+      </div>
+    </div>
+  </div>
+
+  <main class="layout">
+    <!-- Left Column: Virtual Test Drives, Turn-by-Turn & Forecast -->
+    <aside class="panel panel-left">
+      <div class="panel-header">
+        <h2>Virtuelle Probefahrten</h2>
+        <span id="sandboxBadge" class="badge badge-cyan">Sandbox bereit</span>
+      </div>
+
+      <div id="routeCards" class="route-cards"></div>
+
+      <div class="briefing-card">
+        <div class="briefing-header">
+          <span class="briefing-title">VIVIA – Streckenbewertung (Sprachorgan)</span>
+          <button id="btnSpeak" class="btn btn-small">🔊 Vorlesen</button>
+        </div>
+        <p id="briefingText" class="briefing-text">
+          Lade reale OpenStreetMap-Routen und starte TATARUS virtuelle Probefahrt…
+        </p>
+        <div id="experienceReportBox" class="exp-report-box hidden"></div>
+        <div class="drive-controls">
+          <button id="btnStartDrive" class="btn btn-accent">▶ Fahrt starten</button>
+          <button id="btnStopDrive" class="btn btn-ghost" disabled>■ Stopp</button>
+        </div>
+      </div>
+
+      <div class="weather-card">
+        <div class="panel-subheader">
+          <h3>Live-Wetter &amp; Verkehr entlang der Strecke</h3>
+          <div class="badge-row">
+            <span id="liveWeatherBadge" class="badge badge-cyan">Open-Meteo</span>
+            <span id="liveTrafficBadge" class="badge badge-neutral">Verkehr</span>
+          </div>
+        </div>
+        <div id="weatherPoints" class="weather-points"></div>
+        <div id="dwdAlertBox" class="dwd-alert hidden"></div>
+        <div id="trafficStatusLine" class="traffic-status-line">Verkehrsstatus wird geladen…</div>
+        <div id="trafficDetailsBox" class="traffic-details hidden"></div>
+      </div>
+
+      <div class="maneuver-card">
+        <div class="panel-subheader">
+          <h3>Abbiegehinweise (OSRM)</h3>
+          <span id="maneuverCount" class="hint">0 Schritte</span>
+        </div>
+        <div id="maneuverList" class="maneuver-list"></div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-header">
+          <h3>Zeitabhängige Prognose</h3>
+          <span class="formula-pill">t<sub>i+1</sub> = t<sub>i</sub> + L<sub>i</sub>/v<sub>i</sub>(t<sub>i</sub>) + d<sub>i</sub>(t<sub>i</sub>)</span>
+        </div>
+        <canvas id="forecastChart" width="340" height="145"></canvas>
+        <p class="chart-caption">Erwartete Fahrzeit (min) je Abfahrtszeitpunkt (+0 bis +50 min)</p>
+      </div>
+    </aside>
+
+    <!-- Center Stage: Real Geographic 3D Navigation Map (MapLibre GL JS + Three.js GLB Models) -->
+    <section class="stage">
+      <div class="stage-toolbar">
+        <div class="toolbar-group">
+          <span class="tb-label">Karte:</span>
+          <button class="chip-btn active" data-theme="dark">Dunkel</button>
+          <button class="chip-btn" data-theme="light">Hell</button>
+          <button class="chip-btn" data-theme="satellite">Satellit</button>
+        </div>
+        <div class="toolbar-group">
+          <span class="tb-label">Kamera:</span>
+          <button class="chip-btn" data-cam="2d">2D</button>
+          <button class="chip-btn active" data-cam="3d">3D</button>
+          <button class="chip-btn" data-cam="follow">Verfolgen</button>
+          <button class="chip-btn" data-cam="free">Frei</button>
+          <button class="chip-btn" data-cam="overview">Übersicht</button>
+          <button class="chip-btn" id="btnStreetView">👁 Street-View</button>
+        </div>
+        <span id="simPhaseBadge" class="badge badge-neutral">Lade Karte…</span>
+      </div>
+
+      <div class="map-wrap">
+        <div id="geoMap"></div>
+
+        <!-- Next Turn Banner during Live Drive -->
+        <div id="turnBanner" class="turn-banner hidden">
+          <span class="turn-icon">↱</span>
+          <div>
+            <div id="turnInstruction" class="turn-instr">Weiter auf B6</div>
+            <div id="turnSub" class="turn-sub">Geografische Position: –</div>
+          </div>
+        </div>
+
+        <div id="liveAlertBanner" class="live-alert hidden" title="Zum Schließen klicken"></div>
+
+        <!-- Integrated Street-View Overlay (3D Street Perspective + Real Geotagged Photos) -->
+        <div id="streetViewPanel" class="sv-panel hidden">
+          <div class="sv-header">
+            <div>
+              <div class="sv-title">👁 VIVIA Street-View</div>
+              <div id="svPlace" class="sv-sub">Straßenansicht</div>
+            </div>
+            <button id="btnSvClose" class="btn btn-small">✕</button>
+          </div>
+          <div class="sv-photo-wrap">
+            <img id="svImg" class="sv-img hidden" alt="Straßenfoto" />
+            <div id="svEmpty" class="sv-empty">3D-Straßenansicht aktiv (80° Neigung) · Keine Straßenfotos im direkten Umkreis.</div>
+          </div>
+          <div id="svCaption" class="sv-caption"></div>
+          <div class="sv-controls">
+            <button id="btnSvRotL" class="btn btn-small" title="3D-Blick links drehen">↺ -45°</button>
+            <button id="btnSvRotR" class="btn btn-small" title="3D-Blick rechts drehen">↻ +45°</button>
+            <button id="btnSvPrev" class="btn btn-small">◀ Foto</button>
+            <button id="btnSvNext" class="btn btn-small">Foto ▶</button>
+            <a id="btnSvGoogle" class="btn btn-small sv-link" target="_blank" rel="noopener">🌐 360° Google</a>
+          </div>
+        </div>
+
+        <div id="driveHud" class="drive-hud hidden">
+          <div><span>Aktive Route</span><strong id="hudRoute">–</strong></div>
+          <div><span>Fortschritt</span><strong id="hudProgress">0 %</strong></div>
+          <div><span>Tempo (Ist / Prog.)</span><strong id="hudSpeed">–</strong></div>
+          <div><span>Zeit / ETA</span><strong id="hudTime">0.0 / 0.0 min</strong></div>
+        </div>
+      </div>
+
+      <div class="stage-footer">
+        <div class="traffic-legend-inline">
+          <span><i class="tl-dot" style="background:#22c55e"></i>Fließend</span>
+          <span><i class="tl-dot" style="background:#eab308"></i>Erhöht</span>
+          <span><i class="tl-dot" style="background:#f97316"></i>Stockend</span>
+          <span><i class="tl-dot" style="background:#ef4444"></i>Stau</span>
+          <span><i class="tl-dot" style="background:#991b1b"></i>Schwer</span>
+          <span><i class="tl-dot" style="background:#64748b"></i>Keine Daten</span>
+        </div>
+        <span id="sourceNote">Karte: © OpenStreetMap contributors · OpenFreeMap / CARTO / Esri · Routing: FOSSGIS OSRM</span>
+      </div>
+    </section>
+
+    <!-- Right Column: 9 TATARUS SDK Components + TACMR + Dream Consolidation -->
+    <aside class="panel panel-right">
+      <div class="panel-header">
+        <h2>TATARUS Kognition (SDK)</h2>
+        <span id="metaBadge" class="badge badge-ok">NOMINAL</span>
+      </div>
+
+      <div class="components-grid">
+        <div class="comp-card">
+          <div class="comp-name">1. RobotMind</div>
+          <div id="cRobotMind" class="comp-val">Erfahrungen: 0 · Synapsen: –</div>
+        </div>
+        <div class="comp-card">
+          <div class="comp-name">2. Kartografie</div>
+          <div id="cKartografie" class="comp-val">Scans: 0 · Voxel: 0</div>
+        </div>
+        <div class="comp-card">
+          <div class="comp-name">3. Imaginatio / Sandbox</div>
+          <div id="cImaginatio" class="comp-val">Isolation: – · Branch: –</div>
+        </div>
+        <div class="comp-card">
+          <div class="comp-name">4. Prospektion</div>
+          <div id="cProspektion" class="comp-val">Konfidenz: – · Horizont: 4</div>
+        </div>
+        <div class="comp-card">
+          <div class="comp-name">6. Cortex</div>
+          <div id="cCortex" class="comp-val">Strategie: –</div>
+        </div>
+        <div class="comp-card">
+          <div class="comp-name">7. Metakognition</div>
+          <div id="cMetakognition" class="comp-val">Zuverlässigkeit: –</div>
+        </div>
+      </div>
+
+      <div class="tacmr-panel">
+        <div class="panel-subheader">
+          <h3>5. TACMR · Epistemisches Gedächtnis</h3>
+          <span class="hint">Kontextabhängig</span>
+        </div>
+        <div id="tacmrList" class="tacmr-list"></div>
+      </div>
+
+      <div class="dream-panel">
+        <div class="panel-subheader">
+          <h3>9. Traumkonsolidierung</h3>
+          <span id="dreamMeta" class="hint">Zyklen: 0 · Fahrten: 0</span>
+        </div>
+        <p id="dreamStatus" class="dream-text">
+          Nach abgeschlossener Fahrt verarbeitet TATARUS Vorhersagefehler und Verkehrsereignisse im Ruhezustand.
+        </p>
+        <button id="btnDream" class="btn btn-purple">🌙 Traumkonsolidierung starten</button>
+      </div>
+    </aside>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
