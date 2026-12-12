@@ -60,6 +60,7 @@ public class MainActivity extends AppCompatActivity implements LocationListener 
     private volatile double lastLat = 51.3455;
     private volatile double lastLon = 12.3821;
     private volatile boolean hasRealGps = false;
+    private volatile long lastGpsProviderMs = 0L;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -203,12 +204,12 @@ public class MainActivity extends AppCompatActivity implements LocationListener 
         if (locationManager == null) return;
         try {
             if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1500L, 3f, this);
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1f, this);
                 Location last = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER);
                 if (last != null) onLocationChanged(last);
             }
             if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 10f, this);
+                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 4000L, 15f, this);
                 Location lastNet = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
                 if (lastNet != null && !hasRealGps) onLocationChanged(lastNet);
             }
@@ -227,6 +228,22 @@ public class MainActivity extends AppCompatActivity implements LocationListener 
 
     @Override
     public void onLocationChanged(@NonNull Location loc) {
+        final long nowMs = System.currentTimeMillis();
+        final boolean isGps = LocationManager.GPS_PROVIDER.equals(loc.getProvider());
+        final float acc = loc.hasAccuracy() ? loc.getAccuracy() : 20f;
+
+        // Ignore noisy cell-tower / Wi-Fi fixes whenever real satellite GPS is active!
+        if (!isGps && (nowMs - lastGpsProviderMs) < 12000L) {
+            return;
+        }
+        // Reject wild multipath / urban-canyon outliers (> 35 m) once we have a valid lock
+        if (hasRealGps && acc > 35.0f) {
+            return;
+        }
+        if (isGps) {
+            lastGpsProviderMs = nowMs;
+        }
+
         lastLat = loc.getLatitude();
         lastLon = loc.getLongitude();
         hasRealGps = true;
@@ -234,8 +251,8 @@ public class MainActivity extends AppCompatActivity implements LocationListener 
         final float bearing = loc.hasBearing() ? loc.getBearing() : -1f;
         final String js = String.format(
                 Locale.US,
-                "window.__onAndroidGps && window.__onAndroidGps(%.6f, %.6f, %.1f, %.1f);",
-                lastLat, lastLon, speedKmh, bearing
+                "window.__onAndroidGps && window.__onAndroidGps(%.6f, %.6f, %.1f, %.1f, %.1f);",
+                lastLat, lastLon, speedKmh, bearing, acc
         );
         runOnUiThread(() -> {
             if (webView != null) webView.evaluateJavascript(js, null);

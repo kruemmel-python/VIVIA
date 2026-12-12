@@ -94,6 +94,7 @@ const el = {
   btnCancelSheet: document.getElementById("btnCancelSheet"),
   btnStartNav: document.getElementById("btnStartNav"),
   navTopBanner: document.getElementById("navTopBanner"),
+  navArrow: document.getElementById("navArrow"),
   navInstruction: document.getElementById("navInstruction"),
   navNextSub: document.getElementById("navNextSub"),
   btnMute: document.getElementById("btnMute"),
@@ -265,19 +266,54 @@ function flyToUserLocation(lat, lon) {
   });
 }
 
-// Receive live Android GPS updates from MainActivity
-window.__onAndroidGps = (lat, lon, speedKmh, bearing) => {
-  app.gps = { available: true, lat, lon, speedKmh: Math.max(0, speedKmh), bearing };
-  updateUserLocationDot(lat, lon);
+// Receive live Android GPS updates from MainActivity (filtered for accuracy & smoothed against jitter)
+let smoothedGpsLat = null;
+let smoothedGpsLon = null;
+
+window.__onAndroidGps = (lat, lon, speedKmh, bearing, accuracyM = 15) => {
+  const spd = Math.max(0, speedKmh);
+  // Outside active navigation: smooth raw GPS and suppress < 2.5 m stationary jitter
+  if (smoothedGpsLat === null || smoothedGpsLon === null) {
+    smoothedGpsLat = lat;
+    smoothedGpsLon = lon;
+  } else {
+    const moveM = metricDistMeters(smoothedGpsLat, smoothedGpsLon, lat, lon);
+    if (spd < 2.0 && moveM < 2.5) {
+      // Stationary micro-jitter: keep stable dot
+    } else {
+      const alpha = moveM > 25 ? 0.85 : 0.45;
+      smoothedGpsLat += (lat - smoothedGpsLat) * alpha;
+      smoothedGpsLon += (lon - smoothedGpsLon) * alpha;
+    }
+  }
+
+  app.gps = { available: true, lat: smoothedGpsLat, lon: smoothedGpsLon, rawLat: lat, rawLon: lon, speedKmh: spd, bearing, accuracyM };
+
   if (app.pendingLocateUser) {
     app.pendingLocateUser = false;
-    flyToUserLocation(lat, lon);
+    flyToUserLocation(smoothedGpsLat, smoothedGpsLon);
     showToast("Dein Standort gefunden — Karte frei erkunden", 2400);
   }
+
   if (app.nav.active && !el.chkDemoDrive.checked && app.result) {
-    updateRealGpsProgress(lat, lon, speedKmh);
+    // During active live navigation, updateRealGpsProgress map-matches & locks both blue dot AND 3D car together!
+    updateRealGpsProgress(lat, lon, spd);
+  } else {
+    updateUserLocationDot(smoothedGpsLat, smoothedGpsLon);
   }
 };
+
+function getTurnArrowIcon(instruction) {
+  const s = String(instruction || "").toLowerCase();
+  if (s.includes("ziel") || s.includes("erreicht")) return "🏁";
+  if (s.includes("kreisverkehr") || s.includes("ausfahrt")) return "↻";
+  if (s.includes("wenden") || s.includes("umkehren")) return "↶";
+  if (s.includes("leicht links") || s.includes("halb links") || s.includes("links halten")) return "↖";
+  if (s.includes("leicht rechts") || s.includes("halb rechts") || s.includes("rechts halten")) return "↗";
+  if (s.includes("links")) return "↰";
+  if (s.includes("rechts")) return "↱";
+  return "⬆";
+}
 
 function syncManeuverBannerAndVoice(currDistMeters, allowVoice = true) {
   const tl = app.nav.timeline;
@@ -296,6 +332,7 @@ function syncManeuverBannerAndVoice(currDistMeters, allowVoice = true) {
     ? `${(distToTurn / 1000).toFixed(1)} km`
     : (distToTurn <= 25 ? "Jetzt" : `in ${distToTurn} m`);
 
+  if (el.navArrow) el.navArrow.textContent = getTurnArrowIcon(nextMv.instruction);
   el.navInstruction.textContent = nextMv.instruction;
   el.navNextSub.textContent = nextMv.road
     ? `${distLabel} · ${nextMv.road}`
@@ -380,30 +417,11 @@ async function triggerOffRouteReroute(lat, lon) {
 
 function updateRealGpsProgress(lat, lon, speedKmh) {
   const scRoute = app.result.scenario.routes.find((r) => r.id === app.nav.routeId);
-  if (!scRoute) return;
-  const coords = scRoute.geometry;
-  const winStart = Math.max(0, app.nav.lastGpsIdx - 20);
-  const winEnd = Math.min(coords.length - 1, app.nav.lastGpsIdx + 80);
-  let bestIdx = app.nav.lastGpsIdx;
-  let bestD = Infinity;
-  for (let i = winStart; i <= winEnd; i++) {
-    const d = (coords[i][0] - lon) ** 2 + (coords[i][1] - lat) ** 2;
-    if (d < bestD) { bestD = d; bestIdx = i; }
-  }
-  if (bestD > 0.00004) {
-    const stride = Math.max(1, Math.floor(coords.length / 180));
-    for (let i = 0; i < coords.length; i += stride) {
-      const d = (coords[i][0] - lon) ** 2 + (coords[i][1] - lat) ** 2;
-      if (d < bestD) { bestD = d; bestIdx = i; }
-    }
-    // Refine around the coarse global minimum for accurate off-route meter measurement
-    const refStart = Math.max(0, bestIdx - stride);
-    const refEnd = Math.min(coords.length - 1, bestIdx + stride);
-    for (let i = refStart; i <= refEnd; i++) {
-      const d = (coords[i][0] - lon) ** 2 + (coords[i][1] - lat) ** 2;
-      if (d < bestD) { bestD = d; bestIdx = i; }
-    }
-  }
+  const sampler = scRoute && geoMap.samplers[scRoute.id];
+  if (!scRoute || !sampler) return;
+
+  // Exact orthogonal map-matching in TRUE METERS (keeps 3D car & blue GPS dot 100% locked together!)
+  const proj = sampler.projectPoint(lon, lat, app.nav.currDistMeters);
 
   // Check arrival at destination in real GPS mode
   const destPt = app.nav.destCoord;
@@ -434,21 +452,38 @@ function updateRealGpsProgress(lat, lon, speedKmh) {
   }
 
   // Off-route detection (> 65 m away from active route for 2 consecutive GPS fixes -> new route to destination!)
-  const offRouteMeters = metricDistMeters(lat, lon, coords[bestIdx][1], coords[bestIdx][0]);
+  const offRouteMeters = proj.distMeters;
   if (offRouteMeters > 65 && distToDestM > 80) {
+    // Off-route: show smoothed real position while waiting for reroute
+    updateUserLocationDot(app.gps.lat, app.gps.lon);
     app.nav.offRouteCount += 1;
     const now = performance.now();
     if (app.nav.offRouteCount >= 2 && !app.nav.rerouting && now - app.nav.lastRerouteMs > 12000) {
       triggerOffRouteReroute(lat, lon);
       return;
     }
-  } else if (offRouteMeters <= 50) {
+  } else if (offRouteMeters <= 45) {
     app.nav.offRouteCount = 0;
   }
 
-  app.nav.lastGpsIdx = bestIdx;
-  app.nav.targetProgress = Math.min(1, bestIdx / Math.max(1, coords.length - 1));
-  app.nav.currDistMeters = app.nav.targetProgress * app.nav.totalMeters;
+  // Prevent small backward GPS bounce (< 18 m) while driving forward
+  let matchedMeters = proj.routeMeters;
+  if (matchedMeters < app.nav.currDistMeters && (app.nav.currDistMeters - matchedMeters) < 18 && speedKmh > 3) {
+    matchedMeters = app.nav.currDistMeters;
+  }
+
+  app.nav.lastGpsIdx = proj.idx;
+  app.nav.currDistMeters = matchedMeters;
+  app.nav.targetProgress = Math.max(0, Math.min(1, matchedMeters / Math.max(1, sampler.totalMeters)));
+
+  // Snap blue GPS dot directly onto the exact same road-matched point as the 3D car when on-route (<= 38 m)!
+  if (offRouteMeters <= 38) {
+    const snapped = sampler.sample(app.nav.targetProgress);
+    updateUserLocationDot(snapped.lat, snapped.lon);
+  } else {
+    updateUserLocationDot(app.gps.lat, app.gps.lon);
+  }
+
   syncManeuverBannerAndVoice(app.nav.currDistMeters, true);
 
   const evRoute = app.result.routes.find((r) => r.id === app.nav.routeId);
@@ -733,7 +768,8 @@ function loop(now) {
     app.probeAnim.progress = Math.min(1, (now - app.probeAnim.startTime) / app.probeAnim.durationMs);
   }
   if (app.nav.active) {
-    app.nav.progress += (app.nav.targetProgress - app.nav.progress) * 0.14;
+    const lerp = el.chkDemoDrive && el.chkDemoDrive.checked ? 0.16 : 0.35;
+    app.nav.progress += (app.nav.targetProgress - app.nav.progress) * lerp;
   }
   geoMap.syncSimulationState(
     app.probeAnim.active,

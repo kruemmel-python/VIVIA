@@ -253,7 +253,61 @@ export function buildRouteSampler(coords) {
     return out;
   }
 
-  return { totalMeters, sample, sliceTo };
+  /**
+   * Projects a raw GPS (lon, lat) orthogonally onto the route polyline in true meters!
+   * Prefers segments near hintMeters to avoid jumping to crossing streets at intersections.
+   */
+  function projectPoint(lon, lat, hintMeters = -1) {
+    const cosLat = Math.cos((lat * Math.PI) / 180);
+    const kx = 111320 * cosLat;
+    const ky = 110540;
+
+    const searchRange = (minM, maxM) => {
+      let bestDist2 = Infinity;
+      let bestLon = coords[0][0];
+      let bestLat = coords[0][1];
+      let bestRouteM = 0;
+      let bestIdx = 0;
+      for (let i = 0; i < coords.length - 1; i++) {
+        if (cum[i + 1] < minM || cum[i] > maxM) continue;
+        const ax = (coords[i][0] - lon) * kx;
+        const ay = (coords[i][1] - lat) * ky;
+        const bx = (coords[i + 1][0] - lon) * kx;
+        const by = (coords[i + 1][1] - lat) * ky;
+        const dx = bx - ax;
+        const dy = by - ay;
+        const l2 = dx * dx + dy * dy;
+        const t = l2 > 1e-6 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2)) : 0;
+        const px = ax + t * dx;
+        const py = ay + t * dy;
+        const d2 = px * px + py * py;
+        if (d2 < bestDist2) {
+          bestDist2 = d2;
+          bestLon = coords[i][0] + (coords[i + 1][0] - coords[i][0]) * t;
+          bestLat = coords[i][1] + (coords[i + 1][1] - coords[i][1]) * t;
+          bestRouteM = cum[i] + (cum[i + 1] - cum[i]) * t;
+          bestIdx = i;
+        }
+      }
+      return {
+        lon: bestLon,
+        lat: bestLat,
+        routeMeters: bestRouteM,
+        progress: Math.max(0, Math.min(1, bestRouteM / totalMeters)),
+        distMeters: Math.sqrt(bestDist2),
+        idx: bestIdx,
+      };
+    };
+
+    // First try a tight local window around current route progress (-40m .. +260m) to stay locked at intersections
+    if (hintMeters >= 0) {
+      const local = searchRange(Math.max(0, hintMeters - 40), Math.min(totalMeters, hintMeters + 260));
+      if (local.distMeters <= 45) return local;
+    }
+    return searchRange(0, totalMeters);
+  }
+
+  return { totalMeters, sample, sliceTo, projectPoint };
 }
 
 /**
