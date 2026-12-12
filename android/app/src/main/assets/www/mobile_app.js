@@ -254,6 +254,12 @@ function updateUserLocationDot(lat, lon) {
   }
 }
 
+function setUserLocationDotVisible(visible) {
+  if (app.userGpsMarker && app.userGpsMarker.getElement) {
+    app.userGpsMarker.getElement().style.display = visible ? "" : "none";
+  }
+}
+
 function flyToUserLocation(lat, lon) {
   if (!geoMap.map) return;
   updateUserLocationDot(lat, lon);
@@ -296,9 +302,10 @@ window.__onAndroidGps = (lat, lon, speedKmh, bearing, accuracyM = 15) => {
   }
 
   if (app.nav.active && !el.chkDemoDrive.checked && app.result) {
-    // During active live navigation, updateRealGpsProgress map-matches & locks both blue dot AND 3D car together!
+    // During active live navigation, updateRealGpsProgress map-matches & locks the 3D car to exact GPS!
     updateRealGpsProgress(lat, lon, spd);
   } else {
+    setUserLocationDotVisible(true);
     updateUserLocationDot(smoothedGpsLat, smoothedGpsLon);
   }
 };
@@ -476,11 +483,11 @@ function updateRealGpsProgress(lat, lon, speedKmh) {
   app.nav.currDistMeters = matchedMeters;
   app.nav.targetProgress = Math.max(0, Math.min(1, matchedMeters / Math.max(1, sampler.totalMeters)));
 
-  // Snap blue GPS dot directly onto the exact same road-matched point as the 3D car when on-route (<= 38 m)!
+  // When driving on-route (<= 38 m), the 3D vehicle IS the exact GPS position (hide separate blue dot so there is zero double-marker offset!)
   if (offRouteMeters <= 38) {
-    const snapped = sampler.sample(app.nav.targetProgress);
-    updateUserLocationDot(snapped.lat, snapped.lon);
+    setUserLocationDotVisible(false);
   } else {
+    setUserLocationDotVisible(true);
     updateUserLocationDot(app.gps.lat, app.gps.lon);
   }
 
@@ -666,6 +673,7 @@ function startActiveNavigation() {
   el.navHazardBanner.classList.add("hidden");
   el.navTopBanner.classList.remove("hidden");
   el.navBottomBar.classList.remove("hidden");
+  setUserLocationDotVisible(false);
   updateSpeedLimitAndHazardHud(scRoute, 0, 0, 0);
   if (window.AndroidTatarus && window.AndroidTatarus.setKeepScreenOn) {
     window.AndroidTatarus.setKeepScreenOn(true);
@@ -753,6 +761,7 @@ function stopActiveNavigation() {
   el.navTopBanner.classList.add("hidden");
   el.navHazardBanner.classList.add("hidden");
   el.navBottomBar.classList.add("hidden");
+  if (app.gps.available) setUserLocationDotVisible(true);
   el.searchOverlay.classList.remove("hidden");
   if (window.AndroidTatarus && window.AndroidTatarus.setKeepScreenOn) {
     window.AndroidTatarus.setKeepScreenOn(false);
