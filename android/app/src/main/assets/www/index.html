@@ -6,6 +6,7 @@
   <title>VIVIA · Erst erleben. Dann navigieren.</title>
   <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <script type="importmap">
     {
       "imports": {
@@ -96,10 +97,21 @@
     <button id="fabTheme" class="fab" title="Kartenmodus wechseln">🗺</button>
     <button id="fabCam" class="fab" title="2D / 3D Kamera">3D</button>
     <button id="fabStreet" class="fab" title="Street-View öffnen">👁</button>
+    <button id="fabConvoy" class="fab" title="VIVIA Konvoi-Modus (P2P)">🚗</button>
     <button id="fabGps" class="fab" title="Mein Standort">◎</button>
     <button id="fabKey" class="fab" title="TomTom Live-API Key">🔑</button>
     <button id="fabSettings" class="fab" title="Einstellungen &amp; App-Info">⚙</button>
   </div>
+
+  <!-- Live Convoy Status Bar + Waypoint Proposal Banner -->
+  <div id="convoyHudBar" class="convoy-hud-bar hidden">
+    <div id="convoyHudText" class="convoy-hud-text">🚗 Konvoi aktiv</div>
+    <div class="convoy-hud-btns">
+      <button id="btnConvoyRadio" class="nr-btn" title="Schnellnachricht senden">📻 Funk</button>
+      <button id="btnConvoyMeet" class="nr-btn" title="TATARUS Treffpunkt berechnen">📍 Treffen</button>
+    </div>
+  </div>
+  <div id="convoyProposalBanner" class="convoy-proposal hidden"></div>
 
   <!-- Mobile Street-View Card (3D Ego-View + Geotagged Street Photos) -->
   <div id="svCard" class="sv-card hidden">
@@ -251,6 +263,87 @@
         <div class="tts-title" style="margin-top:12px;">⭐ Gespeicherte Orte</div>
         <div id="favManageList" class="fav-manage-list"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- VIVIA P2P Konvoi Modal (Create / Join / QR / Status / Demo / Reunification) -->
+  <div id="convoyModal" class="modal hidden">
+    <div class="modal-box settings-box">
+      <div class="sv-top">
+        <h3>🚗 VIVIA Konvoi-Modus (P2P)</h3>
+        <button id="btnConvoyClose" class="btn-secondary sv-close">✕</button>
+      </div>
+      <div class="tts-hint" style="margin-bottom:8px;">
+        Direkte Smartphone-zu-Smartphone-Verbindung (WebRTC P2P · DTLS-verschlüsselt). Freiwillig, jederzeit beendbar, keine dauerhafte Standortüberwachung.
+      </div>
+
+      <div id="convoySetupView">
+        <label class="tts-lbl">Dein Name im Konvoi
+          <input id="convoyNameInput" type="text" placeholder="z. B. Ralf" />
+        </label>
+        <div class="modal-actions" style="margin-top:8px;">
+          <button id="btnConvoyCreate" class="btn-nav-start" style="width:100%;">🚗 Gemeinsame Fahrt erstellen</button>
+        </div>
+        <label class="demo-toggle" style="margin-top:8px;">
+          <input type="checkbox" id="chkConvoyDemo" />
+          <span>Test-Partner „Michael“ mitsimulieren (Solo-Test)</span>
+        </label>
+
+        <div class="search-divider" style="margin:12px 0;"></div>
+        <label class="tts-lbl">Oder mit 6-stelligem Code beitreten
+          <input id="convoyJoinCode" type="text" maxlength="6" placeholder="z. B. A7K92P" style="text-transform:uppercase;letter-spacing:2px;font-weight:800;" />
+        </label>
+        <div class="modal-actions" style="margin-top:8px;">
+          <button id="btnConvoyJoin" class="btn-secondary" style="width:100%;">Beitreten (P2P)</button>
+        </div>
+      </div>
+
+      <div id="convoyActiveView" class="hidden">
+        <div class="convoy-code-card">
+          <div id="convoyQrBox"></div>
+          <div>
+            <div style="font-size:11px;color:#94a3b8;">SITZUNGSCODE</div>
+            <div id="convoyCodeDisplay" class="convoy-code-big">------</div>
+            <div id="convoyP2pStatus" class="tts-hint">Verbinde…</div>
+          </div>
+        </div>
+        <div id="convoyMemberList" class="logbook-list" style="margin-top:8px;"></div>
+        <div id="convoyDemoTools" class="convoy-demo-tools hidden">
+          <div style="font-size:11px;color:#7dd3fc;font-weight:700;margin-bottom:4px;">Solo-Test-Szenarien (Partner „Michael“):</div>
+          <div class="nr-btns" style="flex-wrap:wrap;">
+            <button class="nr-btn" data-cdemo="lag">🚦 Ampel-Trennung</button>
+            <button class="nr-btn" data-cdemo="off_route">↪ Ausfahrt verpasst</button>
+            <button class="nr-btn" data-cdemo="dead_zone">📵 Funkloch</button>
+            <button class="nr-btn" data-cdemo="msg_fuel">⛽ Nachricht</button>
+          </div>
+        </div>
+        <div class="modal-actions" style="margin-top:10px;">
+          <button id="btnConvoyMeetModal" class="btn-secondary">📍 TATARUS Treffpunkt</button>
+          <button id="btnConvoyLeave" class="btn-stop">Konvoi verlassen</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick-Radio Modal (6 Blind-Tap Quick Messages) -->
+  <div id="convoyRadioModal" class="modal hidden">
+    <div class="modal-box">
+      <div class="sv-top">
+        <h3>📻 Konvoi-Schnellnachricht</h3>
+        <button id="btnRadioClose" class="btn-secondary sv-close">✕</button>
+      </div>
+      <div id="convoyQuickGrid" class="convoy-quick-grid"></div>
+    </div>
+  </div>
+
+  <!-- TATARUS Reunification Meetpoint Table Modal -->
+  <div id="convoyMeetModal" class="modal hidden">
+    <div class="modal-box settings-box">
+      <div class="sv-top">
+        <h3>📍 TATARUS Wiedervereinigung</h3>
+        <button id="btnMeetClose" class="btn-secondary sv-close">✕</button>
+      </div>
+      <div id="convoyMeetContent" style="font-size:12px;color:#cbd5e1;">Berechne sichere, legal erreichbare Treffpunkte…</div>
     </div>
   </div>
 

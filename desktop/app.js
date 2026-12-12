@@ -2,6 +2,11 @@
  * Bridges the real geographic MapLibre/Three.js map with the native C++20 TATARUS SDK.
  */
 
+import {
+  CONVOY_QUICK_MESSAGES,
+  simulateReunificationMeetpoints,
+  ViviaConvoyManager,
+} from "./convoy_p2p.js";
 import { buildIncidentTimeline, buildManeuverTimeline, TatarusGeoMap } from "./nav_map.js";
 
 const state = {
@@ -1020,6 +1025,14 @@ function startDrive() {
     els.hudSpeed.textContent = `${Math.round(actualSpeed)} / ${Math.round(evalSeg.predicted_speed_kmh)} km/h`;
     els.hudTime.textContent = `${state.drive.elapsedMin.toFixed(1)} / ${evalRoute.predictive_eta_min.toFixed(1)} min`;
     updateDeskSpeedAndHazard(routeObj, seg, currDistMeters, actualSpeed);
+    if (sample && deskConvoy && deskConvoy.active) {
+      deskConvoy.broadcastPosition({
+        lat: sample.lat, lon: sample.lon, speedKmh: actualSpeed,
+        bearing: sample.compassBearingDeg || 0, routeDistM: currDistMeters,
+        etaMin: Math.max(1, Math.round(evalRoute.predictive_eta_min - state.drive.elapsedMin)),
+        offRoute: false,
+      });
+    }
 
     if (segIdx !== state.drive.lastStepSeg && !state.drive.tatarusBusy && (nowMs - state.drive.lastTatarusStepMs > 1500)) {
       state.drive.lastStepSeg = segIdx;
@@ -1683,3 +1696,140 @@ if (btnDeskClearLog) {
 }
 
 renderDeskFavorites();
+
+
+// ---------------------------------------------------------------------------
+// VIVIA v1.2 Desktop P2P Convoy Mode (WebRTC DataChannel, Desktop <-> Phone!)
+// ---------------------------------------------------------------------------
+const deskConvoy = new ViviaConvoyManager({
+  onStatusToast: (msg) => showAlert(msg, 3200),
+  getMyRouteState: () => {
+    const r = state.scenario && state.scenario.routes.find((x) => x.id === state.selectedRouteId);
+    const sampler = r ? geoMap.samplers[r.id] : null;
+    return {
+      driveActive: state.drive.active,
+      sampler,
+      currDistMeters: (sampler ? sampler.totalMeters : 1000) * (state.drive.targetProgress || 0),
+      totalMeters: sampler ? sampler.totalMeters : 1000,
+      speedKmh: 62,
+      remMin: 15,
+    };
+  },
+  onMembersChanged: (members, status) => {
+    const st = document.getElementById("deskConvoyStatus");
+    if (st) st.textContent = status;
+    geoMap.setConvoyMarkers(deskConvoy.active ? members : []);
+    const list = document.getElementById("deskConvoyMembers");
+    if (list) {
+      list.innerHTML = members.length
+        ? members.map((m) => `<div class="desk-lb-card"><strong>🚙 ${m.name}</strong> · ${m.speedKmh} km/h · <span style="color:${m.connState === "live" ? "#34d399" : "#fbbf24"};">${m.connState === "live" ? "Live P2P" : (m.connState === "delayed" ? `Verzögert ${m.ageSec}s` : `Funkloch ${m.ageSec}s`)}</span></div>`).join("")
+        : `<div class="desk-lb-card" style="color:#94a3b8;">Warte auf Konvoi-Teilnehmer per Code <strong>${deskConvoy.code}</strong>…</div>`;
+    }
+  },
+  onQuickMessage: (msg) => {
+    showAlert(`${msg.icon} ${msg.name}: ${msg.text}`, 5000);
+    speakText(`Nachricht von ${msg.name}: ${msg.text}`);
+  },
+  onWaypointProposal: (msg) => {
+    if (!msg.waypoint) return;
+    speakText(`${msg.name} schlägt den Zwischenstopp ${msg.waypoint.label} vor.`);
+    if (window.confirm(`${msg.name} schlägt Zwischenstopp „${msg.waypoint.label}“ vor. Übernehmen?`)) {
+      addDeskWaypoint(msg.waypoint);
+    }
+  },
+  onSeparation: async (ev) => {
+    const txt = ev.type === "off_route"
+      ? `${ev.peer.name} hat die gemeinsame Route verlassen. Ich berechne einen geeigneten Treffpunkt.`
+      : `${ev.peer.name} befindet sich ${ev.distMeters} Meter hinter dir. Der zeitliche Abstand beträgt etwa ${ev.timeGapMin} Minuten.`;
+    showAlert(txt, 5500);
+    speakText(txt);
+    if (ev.type === "off_route") runDeskReunification(ev.peer);
+  },
+});
+
+async function runDeskReunification(targetPeer = null) {
+  const box = document.getElementById("deskConvoyMeetBox");
+  const r = state.scenario && state.scenario.routes.find((x) => x.id === state.selectedRouteId);
+  const partner = targetPeer || deskConvoy.getMembersList()[0];
+  if (!box || !r || !partner || partner.lat === undefined) return;
+  box.classList.remove("hidden");
+  box.innerHTML = "TATARUS simuliert sichere Treffpunkte…";
+  const myPt = geoMap.getSimulatedSample(r.id, state.drive.active ? state.drive.targetProgress : 0) || { lat: r.geometry[0][1], lon: r.geometry[0][0] };
+  const sim = await simulateReunificationMeetpoints({
+    routeCoords: r.geometry,
+    myPos: { lat: myPt.lat, lon: myPt.lon },
+    partnerPos: { lat: partner.lat, lon: partner.lon },
+    partnerName: partner.name,
+    mySpeedKmh: 68,
+    partnerSpeedKmh: partner.speedKmh || 58,
+  });
+  if (!sim) return;
+  box.innerHTML = `<div style="margin-bottom:6px;">${sim.summary}</div>` + sim.rows.map((row, idx) =>
+    `<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-top:1px solid rgba(148,163,184,0.2);"><span>${row.recommended ? "★ " : ""}${row.icon} ${row.name} (Du ${row.etaA}m · ${sim.partnerName} ${row.etaB}m · Warten ${row.waitMin}m)</span><button class="btn btn-small dmp-btn" data-idx="${idx}">Vorschlagen</button></div>`
+  ).join("");
+  box.querySelectorAll(".dmp-btn").forEach((b) => b.addEventListener("click", () => {
+    const row = sim.rows[parseInt(b.dataset.idx, 10)];
+    addDeskWaypoint({ lat: row.lat, lon: row.lon, label: row.name });
+    deskConvoy.proposeWaypoint({ lat: row.lat, lon: row.lon, label: row.name });
+  }));
+  speakText(sim.summary);
+}
+
+const dcModal = document.getElementById("deskConvoyModal");
+const btnDeskConvoy = document.getElementById("btnDeskConvoy");
+if (btnDeskConvoy && dcModal) {
+  btnDeskConvoy.addEventListener("click", () => {
+    document.getElementById("deskConvoySetup").classList.toggle("hidden", deskConvoy.active);
+    document.getElementById("deskConvoyActive").classList.toggle("hidden", !deskConvoy.active);
+    dcModal.classList.remove("hidden");
+  });
+}
+const btnDeskConvoyClose = document.getElementById("btnDeskConvoyClose");
+if (btnDeskConvoyClose && dcModal) btnDeskConvoyClose.addEventListener("click", () => dcModal.classList.add("hidden"));
+const btnDeskConvoyCreate = document.getElementById("btnDeskConvoyCreate");
+if (btnDeskConvoyCreate) {
+  btnDeskConvoyCreate.addEventListener("click", () => {
+    const res = deskConvoy.createConvoy(document.getElementById("deskConvoyName").value, document.getElementById("chkDeskConvoyDemo").checked);
+    document.getElementById("deskConvoyQr").innerHTML = res.qrSvg;
+    document.getElementById("deskConvoyCodeOut").textContent = res.code;
+    document.getElementById("deskConvoySetup").classList.add("hidden");
+    document.getElementById("deskConvoyActive").classList.remove("hidden");
+  });
+}
+const btnDeskConvoyJoin = document.getElementById("btnDeskConvoyJoin");
+if (btnDeskConvoyJoin) {
+  btnDeskConvoyJoin.addEventListener("click", () => {
+    try {
+      const res = deskConvoy.joinConvoy(document.getElementById("deskConvoyCodeIn").value, document.getElementById("deskConvoyName").value);
+      document.getElementById("deskConvoyQr").innerHTML = "";
+      document.getElementById("deskConvoyCodeOut").textContent = res.code;
+      document.getElementById("deskConvoySetup").classList.add("hidden");
+      document.getElementById("deskConvoyActive").classList.remove("hidden");
+    } catch (e) { showAlert(e.message, 2500); }
+  });
+}
+const btnDeskConvoyLeave = document.getElementById("btnDeskConvoyLeave");
+if (btnDeskConvoyLeave) {
+  btnDeskConvoyLeave.addEventListener("click", () => {
+    deskConvoy.leave();
+    document.getElementById("deskConvoySetup").classList.remove("hidden");
+    document.getElementById("deskConvoyActive").classList.add("hidden");
+    if (dcModal) dcModal.classList.add("hidden");
+  });
+}
+const btnDeskConvoyMeet = document.getElementById("btnDeskConvoyMeet");
+if (btnDeskConvoyMeet) btnDeskConvoyMeet.addEventListener("click", () => runDeskReunification());
+document.querySelectorAll("[data-dcdemo]").forEach((b) => b.addEventListener("click", () => deskConvoy.triggerDemoEvent(b.dataset.dcdemo)));
+const dcqRow = document.getElementById("deskConvoyQuickRow");
+if (dcqRow) {
+  for (const qm of CONVOY_QUICK_MESSAGES) {
+    const b = document.createElement("button");
+    b.className = "btn btn-small";
+    b.textContent = `${qm.icon} ${qm.text}`;
+    b.addEventListener("click", () => {
+      deskConvoy.sendQuickMessage(qm.id);
+      showAlert(`Konvoi gesendet: ${qm.icon} ${qm.text}`, 2400);
+    });
+    dcqRow.appendChild(b);
+  }
+}

@@ -150,3 +150,15 @@ Im Einstellungsmenü kannst du die Stimme von VIVIA individuell anpassen:
 - **⏱ „Wann am entspanntesten losfahren?“:** In der Routenübersicht vergleicht VIVIA automatisch **Jetzt**, **+15 min**, **+30 min** und **+60 min** und empfiehlt dir die entspannteste Abfahrtszeit.
 - **🚦 Live-Tempolimit & 500-m-Vorwarnung:** Während der Autofahrt zeigt dir das HUD das aktuelle Tempolimit an und warnt dich 500 Meter vor jeder Baustelle oder Sperrung rechtzeitig per Sprachansage.
 - **📊 Mein VIVIA-Fahrtenbuch:** Unter **`⚙ → 📊 Fahrtenbuch`** siehst du alle abgeschlossenen Fahrten, wie genau VIVIA die Fahrzeit vorhergesagt hat und welche Strecken das TACMR-Gedächtnis bereits gelernt hat.
+
+
+---
+
+## 11. Neu in VIVIA v1.2 – 🚗 Konvoi-Modus (Direktes Smartphone-P2P)
+
+- **Gemeinsame Fahrt starten:** Tippe auf das **`🚗`-Symbol** am rechten Rand, gib deinen Namen ein und tippe auf **`Gemeinsame Fahrt erstellen`** (du erhältst sofort einen **6-stelligen Sitzungscode** und einen **QR-Code**). Andere Teilnehmer treten einfach mit diesem Code per direktem, DTLS-verschlüsseltem Smartphone-zu-Smartphone-P2P (WebRTC) bei.
+- **Gemeinsame Live-Karte:** Du siehst alle Konvoi-Fahrzeuge live mit Tempo, Abstand entlang der Strecke, Verbindungsstatus (`Live` / `Verzögert` / `Funkloch`) und Pannen-Markierung.
+- **Automatische Trennungserkennung:** Bleibt ein Partner an einer roten Ampel zurück (`> 500 m`) oder verpasst eine Ausfahrt, informiert VIVIA dich per Sprachansage und startet automatisch die **TATARUS-Treffpunkt-Simulation** (Vergleichstabelle für Parkplatz, Tankstelle & Raststätte mit Wartezeit).
+- **Schnellnachrichten (`📻 Funk`):** 6 große Tasten (`⛽ Tanken`, `☕ Pause`, `🚻 Raststätte`, `🛞 Panne`, `👍 Alles OK`, `📍 Hier treffen`) – werden den anderen direkt vorgelesen.
+- **Volle Kontrolle & Datenschutz:** Zwischenstopp-Änderungen erscheinen bei den anderen als Vorschlag (**`✓ Übernehmen`** / **`Ignorieren`**). Mit **`Konvoi verlassen`** stoppst du die Standortfreigabe sofort.
+- **Solo-Testmodus:** Mit dem Haken *„Test-Partner ‚Michael‘ mitsimulieren“* kannst du Ampel-Trennung, verpasste Ausfahrt, Funkloch und Treffpunkt-Simulation jederzeit alleine ausprobieren!

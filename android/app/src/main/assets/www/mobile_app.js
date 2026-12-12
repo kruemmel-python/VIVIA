@@ -6,6 +6,11 @@
  * 4. User taps "▶ Navigation starten" -> active Turn-by-Turn 3D Follow Navigation with GPS & Voice
  */
 
+import {
+  CONVOY_QUICK_MESSAGES,
+  simulateReunificationMeetpoints,
+  ViviaConvoyManager,
+} from "./convoy_p2p.js";
 import { buildIncidentTimeline, buildManeuverTimeline, TatarusGeoMap } from "./nav_map.js";
 import {
   evaluateDepartureOptions,
@@ -452,6 +457,7 @@ function updateRealGpsProgress(lat, lon, speedKmh) {
   el.navEta.textContent = `${remMin} min`;
   el.navDistSpeed.textContent = `${remKm} km · ${Math.round(Math.max(0, speedKmh))} km/h (GPS)`;
   updateSpeedLimitAndHazardHud(scRoute, app.nav.targetProgress, app.nav.currDistMeters, Math.max(0, speedKmh));
+  pushConvoyPositionThrottled(lat, lon, Math.max(0, speedKmh), app.gps.bearing || 0, app.nav.currDistMeters, remMin, app.nav.offRouteCount > 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -674,6 +680,10 @@ function startActiveNavigation() {
     el.navEta.textContent = `${remMin} min`;
     el.navDistSpeed.textContent = `${remKm} km · ${Math.round(curSpdKmh)} km/h`;
     updateSpeedLimitAndHazardHud(scRoute, app.nav.targetProgress, app.nav.currDistMeters, curSpdKmh);
+    const demoPt = geoMap.getSimulatedSample(scRoute.id, app.nav.targetProgress);
+    if (demoPt) {
+      pushConvoyPositionThrottled(demoPt.lat, demoPt.lon, curSpdKmh, demoPt.compassBearingDeg || 0, app.nav.currDistMeters, remMin, false);
+    }
 
     if (app.nav.currDistMeters >= app.nav.totalMeters - 5) {
       const tStatus = tacmr.observe(evRoute.corridor_tag, evRoute.ctxVec, true);
@@ -1180,6 +1190,9 @@ function addWaypointItem(wp) {
   app.waypoints.push(wp);
   renderWaypointChips();
   showToast(`➕ Zwischenstopp ${app.waypoints.length}: ${wp.label}`, 2400);
+  if (convoy && convoy.active) {
+    convoy.proposeWaypoint(wp);
+  }
 }
 
 if (el.btnAddStop) {
@@ -1397,3 +1410,264 @@ if (el.btnClearLogbook) {
 
 // Initial render of saved favorites on startup
 renderQuickFavorites();
+
+
+// ---------------------------------------------------------------------------
+// VIVIA v1.2: P2P Convoy Mode (WebRTC DataChannel, Separation, TATARUS Meetpoints)
+// ---------------------------------------------------------------------------
+let lastConvoyPushMs = 0;
+function pushConvoyPositionThrottled(lat, lon, speedKmh, bearing, routeDistM, etaMin, offRoute) {
+  if (!convoy || !convoy.active) return;
+  const now = performance.now();
+  if (now - lastConvoyPushMs < 2400) return;
+  lastConvoyPushMs = now;
+  convoy.broadcastPosition({ lat, lon, speedKmh, bearing, routeDistM, etaMin, offRoute });
+}
+
+const cel = {
+  fabConvoy: document.getElementById("fabConvoy"),
+  convoyModal: document.getElementById("convoyModal"),
+  btnConvoyClose: document.getElementById("btnConvoyClose"),
+  convoySetupView: document.getElementById("convoySetupView"),
+  convoyActiveView: document.getElementById("convoyActiveView"),
+  convoyNameInput: document.getElementById("convoyNameInput"),
+  btnConvoyCreate: document.getElementById("btnConvoyCreate"),
+  chkConvoyDemo: document.getElementById("chkConvoyDemo"),
+  convoyJoinCode: document.getElementById("convoyJoinCode"),
+  btnConvoyJoin: document.getElementById("btnConvoyJoin"),
+  convoyQrBox: document.getElementById("convoyQrBox"),
+  convoyCodeDisplay: document.getElementById("convoyCodeDisplay"),
+  convoyP2pStatus: document.getElementById("convoyP2pStatus"),
+  convoyMemberList: document.getElementById("convoyMemberList"),
+  convoyDemoTools: document.getElementById("convoyDemoTools"),
+  btnConvoyMeetModal: document.getElementById("btnConvoyMeetModal"),
+  btnConvoyLeave: document.getElementById("btnConvoyLeave"),
+  convoyHudBar: document.getElementById("convoyHudBar"),
+  convoyHudText: document.getElementById("convoyHudText"),
+  btnConvoyRadio: document.getElementById("btnConvoyRadio"),
+  btnConvoyMeet: document.getElementById("btnConvoyMeet"),
+  convoyProposalBanner: document.getElementById("convoyProposalBanner"),
+  convoyRadioModal: document.getElementById("convoyRadioModal"),
+  btnRadioClose: document.getElementById("btnRadioClose"),
+  convoyQuickGrid: document.getElementById("convoyQuickGrid"),
+  convoyMeetModal: document.getElementById("convoyMeetModal"),
+  btnMeetClose: document.getElementById("btnMeetClose"),
+  convoyMeetContent: document.getElementById("convoyMeetContent"),
+};
+
+const convoy = new ViviaConvoyManager({
+  onStatusToast: (msg) => showToast(msg, 3000),
+  getMyRouteState: () => {
+    const scRoute = app.result && app.result.scenario && app.result.scenario.routes.find((r) => r.id === (app.nav.active ? app.nav.routeId : app.selectedRouteId));
+    const evRoute = app.result && app.result.routes && app.result.routes.find((r) => r.id === (app.nav.active ? app.nav.routeId : app.selectedRouteId));
+    const sampler = scRoute ? geoMap.samplers[scRoute.id] : null;
+    const remMin = evRoute ? Math.max(1, Math.round(evRoute.predictive_eta_min * (1 - app.nav.targetProgress))) : 15;
+    return {
+      driveActive: app.nav.active,
+      sampler,
+      currDistMeters: app.nav.currDistMeters || 0,
+      totalMeters: app.nav.totalMeters || 1000,
+      speedKmh: app.gps.speedKmh || 60,
+      remMin,
+    };
+  },
+  onMembersChanged: (members, status) => {
+    if (cel.convoyP2pStatus) cel.convoyP2pStatus.textContent = status;
+    geoMap.setConvoyMarkers(convoy.active ? members : []);
+    if (!convoy.active) {
+      if (cel.convoyHudBar) cel.convoyHudBar.classList.add("hidden");
+      return;
+    }
+    if (cel.convoyHudBar) cel.convoyHudBar.classList.remove("hidden");
+    if (members.length === 0) {
+      if (cel.convoyHudText) cel.convoyHudText.textContent = `🚗 Konvoi ${convoy.code} · Warte auf Partner (P2P)…`;
+    } else {
+      const m = members[0];
+      const gapM = Math.round((app.nav.currDistMeters || 0) - (m.routeDistM || 0));
+      const gapStr = Math.abs(gapM) >= 1000 ? `${(Math.abs(gapM) / 1000).toFixed(1)} km` : `${Math.abs(gapM)} m`;
+      const stateStr = m.connState === "stale" ? `Funkloch (${m.ageSec}s)` : (m.connState === "delayed" ? `Verzögert (${m.ageSec}s)` : "Live");
+      if (cel.convoyHudText) {
+        cel.convoyHudText.textContent = `🚙 ${m.name} · ${gapM >= 0 ? "-" : "+"}${gapStr} · ${m.speedKmh} km/h · ${stateStr}`;
+      }
+    }
+    if (cel.convoyMemberList) {
+      cel.convoyMemberList.innerHTML = members.length
+        ? members.map((m) => `
+            <div class="lb-card">
+              <div class="lb-card-top">
+                <strong>🚙 ${m.name}</strong>
+                <span class="pill ${m.connState === "live" ? "pill-ok" : (m.connState === "delayed" ? "pill-warn" : "pill-gray")}">${m.connState === "live" ? "Live P2P" : (m.connState === "delayed" ? `Verzögert ${m.ageSec}s` : `Funkloch ${m.ageSec}s`)}</span>
+              </div>
+              <div style="color:#94a3b8;margin-top:2px;">Tempo: ${m.speedKmh} km/h · ETA: ~${m.etaMin} min${m.offRoute ? " · ⚠ Route verlassen" : ""}</div>
+            </div>`).join("")
+        : `<div class="lb-card" style="color:#94a3b8;">Noch keine weiteren Fahrzeuge verbunden. Teile den Code <strong>${convoy.code}</strong>.</div>`;
+    }
+  },
+  onQuickMessage: (msg) => {
+    showToast(`${msg.icon} ${msg.name}: ${msg.text}`, 5000);
+    speak(`Nachricht von ${msg.name}: ${msg.text}`);
+  },
+  onWaypointProposal: (msg) => {
+    if (!cel.convoyProposalBanner || !msg.waypoint) return;
+    const wp = msg.waypoint;
+    cel.convoyProposalBanner.innerHTML = `
+      <div style="margin-bottom:6px;">📍 <strong>${msg.name}</strong> schlägt Zwischenstopp vor: <strong>${wp.label}</strong></div>
+      <div class="nr-btns">
+        <button id="btnPropAccept" class="nr-btn" style="background:#059669;border-color:#10b981;color:#fff;">✓ Übernehmen</button>
+        <button id="btnPropIgnore" class="nr-btn">Ignorieren</button>
+      </div>
+    `;
+    cel.convoyProposalBanner.classList.remove("hidden");
+    speak(`${msg.name} schlägt den Zwischenstopp ${wp.label} vor.`);
+    cel.convoyProposalBanner.querySelector("#btnPropAccept").addEventListener("click", () => {
+      cel.convoyProposalBanner.classList.add("hidden");
+      app.waypoints.push(wp);
+      renderWaypointChips();
+      showToast(`Zwischenstopp „${wp.label}“ übernommen ✓`, 2500);
+      startTatarusPreSimulation();
+    });
+    cel.convoyProposalBanner.querySelector("#btnPropIgnore").addEventListener("click", () => {
+      cel.convoyProposalBanner.classList.add("hidden");
+    });
+  },
+  onSeparation: async (ev) => {
+    if (ev.type === "off_route") {
+      const txt = `${ev.peer.name} hat die gemeinsame Route verlassen. Ich berechne einen geeigneten Treffpunkt.`;
+      showToast(`↪ ${txt}`, 5500);
+      speak(txt);
+      openReunificationAdvisor(ev.peer);
+    } else if (ev.type === "gap") {
+      const txt = `${ev.peer.name} befindet sich ${ev.distMeters} Meter hinter dir. Der zeitliche Abstand beträgt etwa ${ev.timeGapMin} ${ev.timeGapMin === 1 ? "Minute" : "Minuten"}.`;
+      showToast(`🚦 ${txt}`, 5500);
+      speak(txt);
+    }
+  },
+});
+
+async function openReunificationAdvisor(targetPeer = null) {
+  if (!cel.convoyMeetModal || !cel.convoyMeetContent) return;
+  cel.convoyMeetModal.classList.remove("hidden");
+  cel.convoyMeetContent.innerHTML = "TATARUS simuliert sichere, legal erreichbare Treffpunkte voraus…";
+
+  const scRoute = app.result && app.result.scenario && app.result.scenario.routes.find((r) => r.id === (app.nav.active ? app.nav.routeId : app.selectedRouteId));
+  const members = convoy.getMembersList();
+  const partner = targetPeer || members[0];
+  if (!scRoute || !partner || partner.lat === undefined) {
+    cel.convoyMeetContent.innerHTML = "Bitte zuerst eine Route berechnen und einen Konvoi-Partner verbinden (oder Test-Partner aktivieren).";
+    return;
+  }
+  const myPt = geoMap.getSimulatedSample(scRoute.id, app.nav.active ? app.nav.targetProgress : 0) || { lat: app.gps.lat, lon: app.gps.lon };
+  const sim = await simulateReunificationMeetpoints({
+    routeCoords: scRoute.geometry,
+    myPos: { lat: myPt.lat, lon: myPt.lon },
+    partnerPos: { lat: partner.lat, lon: partner.lon },
+    partnerName: partner.name,
+    mySpeedKmh: app.gps.speedKmh || 68,
+    partnerSpeedKmh: partner.speedKmh || 58,
+    searchNearbyFn: (catId, lat, lon) => searchNearbyCategory(catId, lat, lon, app.tomtomKey),
+  });
+  if (!sim) {
+    cel.convoyMeetContent.innerHTML = "Keine Treffpunkte berechenbar.";
+    return;
+  }
+
+  const rowsHtml = sim.rows.map((r, idx) => `
+    <tr class="${r.recommended ? "best-row" : ""}">
+      <td>${r.icon} ${r.name}</td>
+      <td>${r.etaA} min</td>
+      <td>${r.etaB} min</td>
+      <td><strong>${r.waitMin} min</strong></td>
+      <td><button class="nr-btn meet-pick" data-idx="${idx}">Wählen</button></td>
+    </tr>
+  `).join("");
+
+  cel.convoyMeetContent.innerHTML = `
+    <div style="margin-bottom:8px;color:#e2e8f0;line-height:1.4;">${sim.summary}</div>
+    <table class="meet-table">
+      <thead><tr><th>Treffpunkt</th><th>Du</th><th>${sim.partnerName}</th><th>Warten</th><th></th></tr></thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+    <div style="font-size:11px;color:#94a3b8;">Alle Treffpunkte sind legal anfahrbare Haltepunkte – ohne Zeitdruck oder schnelleres Fahren.</div>
+  `;
+  cel.convoyMeetContent.querySelectorAll(".meet-pick").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const r = sim.rows[parseInt(btn.dataset.idx, 10)];
+      cel.convoyMeetModal.classList.add("hidden");
+      addWaypointItem({ lat: r.lat, lon: r.lon, label: r.name });
+      showToast(`Treffpunkt „${r.name}“ an Konvoi vorgeschlagen ✓`, 3000);
+    });
+  });
+  speak(sim.summary);
+}
+
+// Populate Quick-Radio Grid
+if (cel.convoyQuickGrid) {
+  cel.convoyQuickGrid.innerHTML = "";
+  for (const qm of CONVOY_QUICK_MESSAGES) {
+    const b = document.createElement("button");
+    b.className = `convoy-q-btn${qm.emergency ? " emergency" : ""}`;
+    b.textContent = `${qm.icon} ${qm.text}`;
+    b.addEventListener("click", () => {
+      convoy.sendQuickMessage(qm.id, { lat: app.gps.lat, lon: app.gps.lon });
+      cel.convoyRadioModal.classList.add("hidden");
+      showToast(`Gesendet: ${qm.icon} ${qm.text}`, 2600);
+    });
+    cel.convoyQuickGrid.appendChild(b);
+  }
+}
+
+if (cel.fabConvoy) {
+  cel.fabConvoy.addEventListener("click", () => {
+    if (cel.convoyNameInput) cel.convoyNameInput.value = convoy.myName;
+    cel.convoySetupView.classList.toggle("hidden", convoy.active);
+    cel.convoyActiveView.classList.toggle("hidden", !convoy.active);
+    cel.convoyModal.classList.remove("hidden");
+  });
+}
+if (cel.btnConvoyClose) cel.btnConvoyClose.addEventListener("click", () => cel.convoyModal.classList.add("hidden"));
+if (cel.btnConvoyCreate) {
+  cel.btnConvoyCreate.addEventListener("click", () => {
+    const res = convoy.createConvoy(cel.convoyNameInput.value, cel.chkConvoyDemo && cel.chkConvoyDemo.checked);
+    cel.convoyQrBox.innerHTML = res.qrSvg;
+    cel.convoyCodeDisplay.textContent = res.code;
+    cel.convoyDemoTools.classList.toggle("hidden", !(cel.chkConvoyDemo && cel.chkConvoyDemo.checked));
+    cel.convoySetupView.classList.add("hidden");
+    cel.convoyActiveView.classList.remove("hidden");
+    showToast(`Konvoi ${res.code} erstellt (WebRTC P2P) ✓`, 3000);
+  });
+}
+if (cel.btnConvoyJoin) {
+  cel.btnConvoyJoin.addEventListener("click", () => {
+    try {
+      const res = convoy.joinConvoy(cel.convoyJoinCode.value, cel.convoyNameInput.value);
+      cel.convoyQrBox.innerHTML = "";
+      cel.convoyCodeDisplay.textContent = res.code;
+      cel.convoyDemoTools.classList.add("hidden");
+      cel.convoySetupView.classList.add("hidden");
+      cel.convoyActiveView.classList.remove("hidden");
+      showToast(`Trete Konvoi ${res.code} per P2P bei…`, 2600);
+    } catch (e) {
+      showToast(e.message || "Ungültiger Code", 2500);
+    }
+  });
+}
+if (cel.btnConvoyLeave) {
+  cel.btnConvoyLeave.addEventListener("click", () => {
+    convoy.leave();
+    cel.convoySetupView.classList.remove("hidden");
+    cel.convoyActiveView.classList.add("hidden");
+    cel.convoyModal.classList.add("hidden");
+    showToast("Konvoi beendet · Standortfreigabe gestoppt ✓", 2800);
+  });
+}
+document.querySelectorAll("[data-cdemo]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    convoy.triggerDemoEvent(btn.dataset.cdemo);
+    cel.convoyModal.classList.add("hidden");
+  });
+});
+if (cel.btnConvoyRadio) cel.btnConvoyRadio.addEventListener("click", () => cel.convoyRadioModal.classList.remove("hidden"));
+if (cel.btnRadioClose) cel.btnRadioClose.addEventListener("click", () => cel.convoyRadioModal.classList.add("hidden"));
+if (cel.btnConvoyMeet) cel.btnConvoyMeet.addEventListener("click", () => openReunificationAdvisor());
+if (cel.btnConvoyMeetModal) cel.btnConvoyMeetModal.addEventListener("click", () => { cel.convoyModal.classList.add("hidden"); openReunificationAdvisor(); });
+if (cel.btnMeetClose) cel.btnMeetClose.addEventListener("click", () => cel.convoyMeetModal.classList.add("hidden"));

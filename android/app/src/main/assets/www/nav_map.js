@@ -1282,6 +1282,33 @@ export class TatarusGeoMap {
     });
   }
 
+  clearConvoyMarkers() {
+    if (!this.convoyMarkers) this.convoyMarkers = [];
+    for (const m of this.convoyMarkers) m.remove();
+    this.convoyMarkers = [];
+  }
+
+  setConvoyMarkers(members) {
+    this.clearConvoyMarkers();
+    if (!this.map || !Array.isArray(members) || !members.length) return;
+    for (const m of members) {
+      if (m.lat === undefined || m.lon === undefined) continue;
+      const isStale = m.connState === "stale";
+      const isDelayed = m.connState === "delayed";
+      const dotColor = isStale ? "#94a3b8" : (isDelayed ? "#f59e0b" : "#10b981");
+      const wrap = document.createElement("div");
+      wrap.style.cssText = `display:flex;flex-direction:column;align-items:center;opacity:${isStale ? "0.55" : "1"};pointer-events:auto;cursor:pointer;`;
+      wrap.innerHTML = `
+        <div style="padding:2px 7px;border-radius:999px;background:rgba(10,20,38,0.92);border:1.5px solid ${m.color || "#f97316"};color:#f8fafc;font-size:10.5px;font-weight:700;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.5);margin-bottom:2px;">
+          <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${dotColor};margin-right:4px;"></span>${m.emergency ? "🛞 " : ""}${m.name} · ${m.speedKmh || 0} km/h
+        </div>
+        <div style="width:28px;height:28px;border-radius:50%;background:${m.color || "#f97316"};border:2.5px solid #fff;display:flex;align-items:center;justify-content:center;font-size:14px;box-shadow:0 3px 10px rgba(0,0,0,0.55);">🚙</div>
+      `;
+      const mk = new maplibregl.Marker({ element: wrap }).setLngLat([m.lon, m.lat]).addTo(this.map);
+      this.convoyMarkers.push(mk);
+    }
+  }
+
   enterStreetView3D(lon, lat, bearingDeg = null) {
     if (!this.map) return;
     this.cameraMode = "streetview";

@@ -875,3 +875,99 @@ html, body {
   color: #f8fafc;
   font-size: 12.5px;
 }
+
+
+/* === VIVIA v1.2 P2P Convoy Mode === */
+.convoy-hud-bar {
+  position: fixed;
+  bottom: 84px;
+  left: 12px;
+  right: 68px;
+  z-index: 26;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: rgba(9, 19, 36, 0.93);
+  border: 1px solid rgba(249, 115, 22, 0.55);
+  color: #f8fafc;
+  font-size: 11.5px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+}
+.convoy-hud-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.convoy-hud-btns { display: flex; gap: 4px; flex-shrink: 0; }
+.convoy-proposal {
+  position: fixed;
+  top: 142px;
+  left: 12px;
+  right: 12px;
+  z-index: 29;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.96);
+  border: 1.5px solid #22d3ee;
+  color: #f8fafc;
+  font-size: 12px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.6);
+}
+.convoy-code-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+.convoy-code-big {
+  font-size: 24px;
+  font-weight: 900;
+  letter-spacing: 3px;
+  color: #38bdf8;
+}
+.convoy-demo-tools {
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 10px;
+  background: rgba(6, 182, 212, 0.12);
+  border: 1px solid rgba(34, 211, 238, 0.3);
+}
+.convoy-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+}
+.convoy-q-btn {
+  padding: 12px 8px;
+  border-radius: 12px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+.convoy-q-btn.emergency {
+  border-color: rgba(239, 68, 68, 0.65);
+  background: rgba(127, 29, 29, 0.45);
+}
+.meet-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0;
+  font-size: 11.5px;
+}
+.meet-table th, .meet-table td {
+  padding: 6px 5px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  text-align: left;
+}
+.meet-table tr.best-row {
+  background: rgba(16, 185, 129, 0.18);
+  color: #ecfdf5;
+  font-weight: 700;
+}

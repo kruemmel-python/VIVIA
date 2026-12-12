@@ -213,3 +213,14 @@ adb shell monkey -p com.tatarus.navigator -c android.intent.category.LAUNCHER 1
    - Rundes deutsches Tempolimit-Zeichen im Navigations-HUD (pulsiert bei Überschreitung > 5 km/h) plus akustische & visuelle Vorwarnung 500 m vor Baustellen/Sperrungen/Staus.
 7. **Mein VIVIA-Fahrtenbuch (`tacmr.recordTrip`, `vivia_trip_log_v1`):**
    - Persistente Übersicht im Menü-Tab `📊 Fahrtenbuch` über gelernte TACMR-Korridore, Fahrtenzahl, Prognose-Genauigkeit (%) und durchschnittliche Stressfreiheit.
+
+
+---
+
+## 9. Neu in v1.2.0 – VIVIA P2P Konvoi-Modus (`convoy_p2p.js`)
+
+- **Direkte Smartphone-zu-Smartphone-Verbindung (WebRTC DataChannel):** Über `PeerJS` + öffentliche STUN-Server (`stun.l.google.com:19302`) mit DTLS-Ende-zu-Ende-Verschlüsselung und automatischem Reconnect nach Funklöchern.
+- **Sitzungscode & QR-Code:** 6-stelliger Sitzungscode (`generateSessionCode`), Inline-SVG-QR-Code (`generateConvoyQrSvg`), freiwilliger Beitritt, 1-Tap-Verlassen, keine dauerhafte Standortüberwachung.
+- **Gemeinsame Live-Karte & Funkloch-Kennzeichnung (`setConvoyMarkers`):** Zeigt jedes Fahrzeug mit Tempo, Richtung, Routenabstand, zeitlichem Abstand und Verbindungsstatus (`Live` / `Verzögert >15s` / `Funkloch >45s` halbtransparent).
+- **Trennungserkennung & TATARUS-Wiedervereinigung (`simulateReunificationMeetpoints`):** Erkennt Abstandstrennung (`>500 m` / `>45 s`) und Routenabweichung (`offRoute`), meldet per TTS und simuliert legal erreichbare Treffpunkte (Parkplatz, Tankstelle, Raststätte) inkl. Wartezeit-Vergleichstabelle.
+- **6 Schnellnachrichten & Gemeinsame Zwischenstopps:** `⛽`, `☕`, `🚻`, `🛞` (Panne mit Notfall-Markierung), `👍`, `📍` mit TTS-Vorlesefunktion sowie nicht-blockierende Zwischenstopp-Vorschläge (`[Übernehmen]` / `[Ignorieren]`).
