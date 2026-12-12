@@ -495,10 +495,22 @@ export class TatarusGeoMap {
       }
     });
 
-    // Map-click picker (Google Maps style: pick Start, Destination, or Street-View directly from the map!)
+    // Map-click picker: detects POI symbols (shops, cafés, stations...) first, otherwise opens Start/Ziel picker!
     this.map.on("click", (e) => {
       if (this.simVisual.driveActive) return;
       const { lng, lat } = e.lngLat;
+      const poi = this._detectPoiAtPoint(e.point);
+      if (poi) {
+        const pLon = poi.lon !== undefined ? poi.lon : lng;
+        const pLat = poi.lat !== undefined ? poi.lat : lat;
+        this.showPoiPopup(pLon, pLat, poi, { loading: true });
+        if (this.callbacks.onPoiLookup) {
+          this.callbacks.onPoiLookup(pLat, pLon, poi.name, (details) => {
+            this.showPoiPopup(pLon, pLat, poi, details || {});
+          });
+        }
+        return;
+      }
       if (this.callbacks.onMapPick) {
         this.showPickPopup(lng, lat, "Adresse wird geladen…");
         this.callbacks.onMapPick(lat, lng, (label) => {
@@ -999,6 +1011,178 @@ export class TatarusGeoMap {
     }
   }
 
+  _detectPoiAtPoint(point) {
+    if (!this.map || !point) return null;
+    try {
+      const pad = 16;
+      const feats = this.map.queryRenderedFeatures([
+        [point.x - pad, point.y - pad],
+        [point.x + pad, point.y + pad],
+      ]);
+      for (const f of feats) {
+        if (!f || !f.layer || f.layer.type !== "symbol") continue;
+        const sl = String(f.sourceLayer || "").toLowerCase();
+        const lid = String(f.layer.id || "").toLowerCase();
+        if (sl.includes("place") || sl.includes("transportation_name") || sl.includes("water") || sl.includes("boundary")) {
+          continue;
+        }
+        const isPoiLayer = sl.includes("poi") || lid.includes("poi") || lid.includes("shop") || lid.includes("transit") || lid.includes("station");
+        if (!isPoiLayer) continue;
+        const props = f.properties || {};
+        const name = String(props["name:de"] || props["name:latin"] || props.name || "").trim();
+        if (!name) continue;
+        const cls = String(props.class || "").toLowerCase();
+        const sub = String(props.subclass || "").toLowerCase();
+        let lon, lat;
+        if (f.geometry && f.geometry.type === "Point" && Array.isArray(f.geometry.coordinates)) {
+          lon = f.geometry.coordinates[0];
+          lat = f.geometry.coordinates[1];
+        }
+        return { name, cls, sub, lon, lat };
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  _formatPoiCategory(cls, sub) {
+    const key = (sub || cls || "").toLowerCase();
+    const map = {
+      supermarket: { icon: "🛒", label: "Supermarkt" },
+      convenience: { icon: "🛒", label: "Lebensmittel" },
+      bakery: { icon: "🥐", label: "Bäckerei" },
+      shoes: { icon: "👟", label: "Schuhgeschäft" },
+      clothes: { icon: "👕", label: "Bekleidung" },
+      fashion: { icon: "👕", label: "Modegeschäft" },
+      books: { icon: "📚", label: "Buchhandlung" },
+      newsagent: { icon: "📰", label: "Presse & Buch" },
+      gift: { icon: "🎁", label: "Geschenke & Deko" },
+      variety_store: { icon: "🛍️", label: "Geschenke & Haushalt" },
+      confectionery: { icon: "🍫", label: "Süßwaren" },
+      chocolate: { icon: "🍫", label: "Schokoladen & Pralinen" },
+      chemist: { icon: "🧴", label: "Drogerie" },
+      pharmacy: { icon: "💊", label: "Apotheke" },
+      cafe: { icon: "☕", label: "Café" },
+      restaurant: { icon: "🍽️", label: "Restaurant" },
+      fast_food: { icon: "🍔", label: "Schnellrestaurant" },
+      bar: { icon: "🍸", label: "Bar" },
+      pub: { icon: "🍺", label: "Kneipe / Pub" },
+      parcel_locker: { icon: "📮", label: "Packstation" },
+      post_office: { icon: "✉️", label: "Postfiliale" },
+      post: { icon: "✉️", label: "Post / Paket" },
+      bank: { icon: "🏦", label: "Bank" },
+      atm: { icon: "💳", label: "Geldautomat" },
+      hotel: { icon: "🏨", label: "Hotel" },
+      lodging: { icon: "🏨", label: "Unterkunft" },
+      fuel: { icon: "⛽", label: "Tankstelle" },
+      parking: { icon: "🅿️", label: "Parkplatz" },
+      hospital: { icon: "🏥", label: "Krankenhaus" },
+      doctors: { icon: "🩺", label: "Arztpraxis" },
+      station: { icon: "🚆", label: "Bahnhof" },
+      railway: { icon: "🚆", label: "Bahnhof / Bahn" },
+      bus: { icon: "🚌", label: "Bushaltestelle" },
+      tram_stop: { icon: "🚊", label: "Straßenbahn" },
+      subway: { icon: "🚇", label: "S-Bahn / U-Bahn" },
+      shop: { icon: "🛍️", label: "Geschäft" },
+      electronics: { icon: "📱", label: "Elektronik" },
+      mobile_phone: { icon: "📱", label: "Mobilfunk" },
+      optician: { icon: "👓", label: "Optiker" },
+      hairdresser: { icon: "✂️", label: "Friseur" },
+      florist: { icon: "💐", label: "Blumenladen" },
+      jewelry: { icon: "💍", label: "Juwelier" },
+      department_store: { icon: "🏬", label: "Kaufhaus" },
+      mall: { icon: "🏬", label: "Einkaufszentrum" },
+    };
+    return map[key] || map[cls] || { icon: "📍", label: "Geschäft / Ort" };
+  }
+
+  showPoiPopup(lon, lat, poi, details = {}) {
+    if (!this.map || !poi) return;
+    if (this.pickPopup) {
+      this.pickPopup.remove();
+      this.pickPopup = null;
+    }
+    const esc = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const cat = this._formatPoiCategory(details.category_cls || poi.cls, details.category_sub || poi.sub);
+    const fullLabel = details.address ? `${poi.name} (${details.address})` : poi.name;
+
+    let infoHtml = "";
+    if (details.loading) {
+      infoHtml = `<div style="font-size:11px;color:#94a3b8;margin:4px 0 8px;">Lade Öffnungszeiten & Infos…</div>`;
+    } else {
+      const rows = [];
+      if (details.opening_hours) rows.push(`<div style="color:#6ee7b7;">🕒 ${esc(details.opening_hours)}</div>`);
+      if (details.address) rows.push(`<div>📍 ${esc(details.address)}</div>`);
+      if (details.level) rows.push(`<div>🏢 Etage: ${esc(details.level)}</div>`);
+      if (details.cuisine) rows.push(`<div>🍽️ Küche: ${esc(details.cuisine)}</div>`);
+      if (details.phone) rows.push(`<div>📞 ${esc(details.phone)}</div>`);
+      if (details.website) {
+        const href = /^https?:\/\//i.test(details.website) ? details.website : `https://${details.website}`;
+        const host = details.website.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+        rows.push(`<div>🌐 <a href="${esc(href)}" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:underline;">${esc(host)}</a></div>`);
+      }
+      if (details.wheelchair === "yes") rows.push(`<div>♿ Rollstuhlgerecht</div>`);
+      else if (details.wheelchair === "limited") rows.push(`<div>♿ Eingeschränkt barrierefrei</div>`);
+      if (details.operator && details.operator !== poi.name) rows.push(`<div style="color:#94a3b8;">Betreiber: ${esc(details.operator)}</div>`);
+      if (details.description) rows.push(`<div style="color:#cbd5e1;font-style:italic;">${esc(details.description)}</div>`);
+      if (rows.length === 0) {
+        rows.push(`<div style="color:#94a3b8;">${lat.toFixed(5)}° N, ${lon.toFixed(5)}° E · OpenStreetMap POI</div>`);
+      }
+      infoHtml = `<div style="font-size:11.5px;line-height:1.45;color:#e2e8f0;margin:4px 0 8px;display:flex;flex-direction:column;gap:2px;">${rows.join("")}</div>`;
+    }
+
+    const container = document.createElement("div");
+    container.className = "tatarus-pick-popup";
+    container.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;">
+        <span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;color:#38bdf8;background:rgba(56,189,248,0.16);border:1px solid rgba(56,189,248,0.38);">
+          ${cat.icon} ${esc(cat.label)}
+        </span>
+      </div>
+      <div class="pp-title" style="margin-bottom:2px;">${esc(poi.name)}</div>
+      ${infoHtml}
+      <div class="pp-actions" style="flex-wrap:wrap;">
+        <button class="pp-btn pp-start">🟢 Start</button>
+        <button class="pp-btn pp-dest">🔵 Ziel</button>
+        ${this.callbacks.onAddWaypoint ? `<button class="pp-btn pp-stop">➕ Stopp</button>` : ""}
+        ${this.callbacks.onSaveFavorite ? `<button class="pp-btn pp-fav">⭐ Merken</button>` : ""}
+        <button class="pp-btn pp-sv">👁 3D</button>
+      </div>
+    `;
+
+    container.querySelector(".pp-start").addEventListener("click", () => {
+      if (this.pickPopup) { this.pickPopup.remove(); this.pickPopup = null; }
+      if (this.callbacks.onPickOrigin) this.callbacks.onPickOrigin(lat, lon, fullLabel);
+    });
+    container.querySelector(".pp-dest").addEventListener("click", () => {
+      if (this.pickPopup) { this.pickPopup.remove(); this.pickPopup = null; }
+      if (this.callbacks.onPickDestination) this.callbacks.onPickDestination(lat, lon, fullLabel);
+    });
+    const stopBtn = container.querySelector(".pp-stop");
+    if (stopBtn) {
+      stopBtn.addEventListener("click", () => {
+        if (this.pickPopup) { this.pickPopup.remove(); this.pickPopup = null; }
+        if (this.callbacks.onAddWaypoint) this.callbacks.onAddWaypoint(lat, lon, poi.name);
+      });
+    }
+    const favBtn = container.querySelector(".pp-fav");
+    if (favBtn) {
+      favBtn.addEventListener("click", () => {
+        if (this.pickPopup) { this.pickPopup.remove(); this.pickPopup = null; }
+        if (this.callbacks.onSaveFavorite) this.callbacks.onSaveFavorite(lat, lon, poi.name, cat.icon);
+      });
+    }
+    container.querySelector(".pp-sv").addEventListener("click", () => {
+      if (this.pickPopup) { this.pickPopup.remove(); this.pickPopup = null; }
+      this.enterStreetView3D(lon, lat);
+      if (this.callbacks.onOpenStreetView) this.callbacks.onOpenStreetView(lat, lon, poi.name);
+    });
+
+    this.pickPopup = new maplibregl.Popup({ closeButton: true, closeOnClick: true, maxWidth: "300px", offset: 14 })
+      .setLngLat([lon, lat])
+      .setDOMContent(container)
+      .addTo(this.map);
+  }
+
   showPickPopup(lon, lat, label) {
     if (!this.map) return;
     if (this.pickPopup) {
@@ -1010,10 +1194,12 @@ export class TatarusGeoMap {
     container.innerHTML = `
       <div class="pp-title">${label}</div>
       <div class="pp-coords">${lat.toFixed(5)}° N, ${lon.toFixed(5)}° E</div>
-      <div class="pp-actions">
-        <button class="pp-btn pp-start">🟢 Als Start</button>
-        <button class="pp-btn pp-dest">🔵 Als Ziel</button>
-        <button class="pp-btn pp-sv">👁 Street-View</button>
+      <div class="pp-actions" style="flex-wrap:wrap;">
+        <button class="pp-btn pp-start">🟢 Start</button>
+        <button class="pp-btn pp-dest">🔵 Ziel</button>
+        ${this.callbacks.onAddWaypoint ? `<button class="pp-btn pp-stop">➕ Stopp</button>` : ""}
+        ${this.callbacks.onSaveFavorite ? `<button class="pp-btn pp-fav">⭐ Merken</button>` : ""}
+        <button class="pp-btn pp-sv">👁 3D</button>
       </div>
     `;
     container.querySelector(".pp-start").addEventListener("click", (ev) => {
@@ -1026,6 +1212,22 @@ export class TatarusGeoMap {
       if (this.pickPopup) this.pickPopup.remove();
       if (this.callbacks.onPickDestination) this.callbacks.onPickDestination(lat, lon, label);
     });
+    const stopBtn = container.querySelector(".pp-stop");
+    if (stopBtn) {
+      stopBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (this.pickPopup) this.pickPopup.remove();
+        if (this.callbacks.onAddWaypoint) this.callbacks.onAddWaypoint(lat, lon, label);
+      });
+    }
+    const favBtn = container.querySelector(".pp-fav");
+    if (favBtn) {
+      favBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (this.pickPopup) this.pickPopup.remove();
+        if (this.callbacks.onSaveFavorite) this.callbacks.onSaveFavorite(lat, lon, label, "⭐");
+      });
+    }
     container.querySelector(".pp-sv").addEventListener("click", (ev) => {
       ev.stopPropagation();
       if (this.pickPopup) this.pickPopup.remove();
@@ -1033,10 +1235,51 @@ export class TatarusGeoMap {
       if (this.callbacks.onOpenStreetView) this.callbacks.onOpenStreetView(lat, lon, label);
     });
 
-    this.pickPopup = new maplibregl.Popup({ closeButton: true, closeOnClick: false, offset: 12 })
+    this.pickPopup = new maplibregl.Popup({ closeButton: true, closeOnClick: false, maxWidth: "300px", offset: 12 })
       .setLngLat([lon, lat])
       .setDOMContent(container)
       .addTo(this.map);
+  }
+
+  clearNearbyMarkers() {
+    if (!this.nearbyMarkers) this.nearbyMarkers = [];
+    for (const m of this.nearbyMarkers) m.remove();
+    this.nearbyMarkers = [];
+  }
+
+  setNearbyMarkers(items, catIcon = "📍") {
+    this.clearNearbyMarkers();
+    if (!this.map || !Array.isArray(items) || !items.length) return;
+    for (const item of items) {
+      const el = document.createElement("div");
+      el.className = "map-pin pin-nearby";
+      el.style.cssText = "width:28px;height:28px;border-radius:50%;background:rgba(15,23,42,0.92);border:2px solid #38bdf8;color:#fff;display:flex;align-items:center;justify-content:center;font-size:14px;cursor:pointer;box-shadow:0 3px 10px rgba(0,0,0,0.45);";
+      el.textContent = catIcon;
+      el.title = item.name || "Ort";
+      el.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        this.showPoiPopup(item.lon, item.lat, { name: item.name, cls: item.cls || "", sub: item.sub || "" }, item);
+      });
+      const mk = new maplibregl.Marker({ element: el }).setLngLat([item.lon, item.lat]).addTo(this.map);
+      this.nearbyMarkers.push(mk);
+    }
+  }
+
+  setWaypointMarkers(waypoints) {
+    if (!this.waypointMarkers) this.waypointMarkers = [];
+    for (const m of this.waypointMarkers) m.remove();
+    this.waypointMarkers = [];
+    if (!this.map || !Array.isArray(waypoints)) return;
+    waypoints.forEach((wp, idx) => {
+      if (wp.lon === undefined || wp.lat === undefined) return;
+      const el = document.createElement("div");
+      el.className = "map-pin pin-waypoint";
+      el.style.cssText = "width:24px;height:24px;border-radius:50%;background:#f59e0b;border:2px solid #fff;color:#0f172a;font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,0.5);";
+      el.textContent = String(idx + 1);
+      el.title = `Zwischenstopp ${idx + 1}: ${wp.label || ""}`;
+      const mk = new maplibregl.Marker({ element: el }).setLngLat([wp.lon, wp.lat]).addTo(this.map);
+      this.waypointMarkers.push(mk);
+    });
   }
 
   enterStreetView3D(lon, lat, bearingDeg = null) {
@@ -1122,4 +1365,31 @@ export class TatarusGeoMap {
     const s = this.samplers[routeId];
     return s ? s.sample(progress) : null;
   }
+}
+
+export function buildIncidentTimeline(coords, incidents) {
+  if (!coords || coords.length < 2 || !Array.isArray(incidents) || !incidents.length) return [];
+  const cumMeters = [0];
+  for (let i = 1; i < coords.length; i++) {
+    const [lon1, lat1] = coords[i - 1];
+    const [lon2, lat2] = coords[i];
+    const cosLat = Math.cos(((lat1 + lat2) * 0.5) * Math.PI / 180);
+    const d = Math.hypot((lon2 - lon1) * 111320 * cosLat, (lat2 - lat1) * 110540);
+    cumMeters.push(cumMeters[i - 1] + d);
+  }
+  const out = [];
+  for (const inc of incidents) {
+    let bestIdx = 0, bestD = Infinity;
+    for (let i = 0; i < coords.length; i++) {
+      const d = (coords[i][0] - inc.lon) ** 2 + (coords[i][1] - inc.lat) ** 2;
+      if (d < bestD) { bestD = d; bestIdx = i; }
+    }
+    out.push({
+      ...inc,
+      routeDistMeters: cumMeters[bestIdx],
+      warned500: false,
+    });
+  }
+  out.sort((a, b) => a.routeDistMeters - b.routeDistMeters);
+  return out;
 }

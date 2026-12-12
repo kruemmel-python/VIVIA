@@ -6,8 +6,17 @@
  * 4. User taps "▶ Navigation starten" -> active Turn-by-Turn 3D Follow Navigation with GPS & Voice
  */
 
-import { buildManeuverTimeline, TatarusGeoMap } from "./nav_map.js";
-import { fetchStreetViewPhotos, reverseGeocode, runTatarusPreSimulation, searchPlaces, tacmr } from "./tatarus_engine.js";
+import { buildIncidentTimeline, buildManeuverTimeline, TatarusGeoMap } from "./nav_map.js";
+import {
+  evaluateDepartureOptions,
+  fetchPoiDetails,
+  fetchStreetViewPhotos,
+  reverseGeocode,
+  runTatarusPreSimulation,
+  searchNearbyCategory,
+  searchPlaces,
+  tacmr,
+} from "./tatarus_engine.js";
 
 const THEMES = ["dark", "light", "satellite"];
 
@@ -28,6 +37,16 @@ const app = {
   userGpsMarker: null,
   result: null,
   selectedRouteId: "A",
+  waypoints: [],
+  activeNearbyCat: null,
+  favorites: (() => {
+    try {
+      const f = JSON.parse(localStorage.getItem("vivia_favorites_v1") || "{}");
+      return { home: f.home || "", work: f.work || "", places: Array.isArray(f.places) ? f.places : [] };
+    } catch (_) {
+      return { home: "", work: "", places: [] };
+    }
+  })(),
   probeAnim: { active: false, progress: 0, startTime: 0, durationMs: 2600 },
   nav: {
     active: false,
@@ -37,6 +56,8 @@ const app = {
     currDistMeters: 0,
     totalMeters: 1,
     timeline: [],
+    incidentTimeline: [],
+    startedAtMs: 0,
     elapsedMin: 0,
     lastGpsIdx: 0,
     lastSpeechMs: 0,
@@ -108,6 +129,24 @@ const el = {
   keyInput: document.getElementById("keyInput"),
   btnKeySave: document.getElementById("btnKeySave"),
   btnKeyClose: document.getElementById("btnKeyClose"),
+  btnAddStop: document.getElementById("btnAddStop"),
+  waypointChips: document.getElementById("waypointChips"),
+  chipHome: document.getElementById("chipHome"),
+  chipWork: document.getElementById("chipWork"),
+  extraFavChips: document.getElementById("extraFavChips"),
+  nearbyResults: document.getElementById("nearbyResults"),
+  navHazardBanner: document.getElementById("navHazardBanner"),
+  navSpeedSign: document.getElementById("navSpeedSign"),
+  btnDepAdvisor: document.getElementById("btnDepAdvisor"),
+  depAdvisorBox: document.getElementById("depAdvisorBox"),
+  logbookSummary: document.getElementById("logbookSummary"),
+  logbookCorridors: document.getElementById("logbookCorridors"),
+  logbookList: document.getElementById("logbookList"),
+  btnClearLogbook: document.getElementById("btnClearLogbook"),
+  inputFavHome: document.getElementById("inputFavHome"),
+  inputFavWork: document.getElementById("inputFavWork"),
+  btnSaveHomeWork: document.getElementById("btnSaveHomeWork"),
+  favManageList: document.getElementById("favManageList"),
 };
 
 let toastTimer = null;
@@ -174,6 +213,10 @@ async function openStreetViewAt(lat, lon, label) {
 
 const geoMap = new TatarusGeoMap("geoMap", {
   onError: (msg) => showToast(msg),
+  onPoiLookup: async (lat, lon, poiName, updateDetails) => {
+    const details = await fetchPoiDetails(lat, lon, poiName, app.tomtomKey);
+    updateDetails(details);
+  },
   onMapPick: async (lat, lon, updateLabel) => {
     const label = await reverseGeocode(lat, lon);
     updateLabel(label);
@@ -186,9 +229,11 @@ const geoMap = new TatarusGeoMap("geoMap", {
   },
   onPickDestination: (lat, lon, label) => {
     el.destInput.value = `${label} [${lat.toFixed(5)}, ${lon.toFixed(5)}]`;
-    showToast(`Ziel gesetzt: ${label} — starte TATARUS…`, 2400);
+    showToast(`Ziel gesetzt: ${label} — starte VIVIA…`, 2400);
     startTatarusPreSimulation();
   },
+  onAddWaypoint: (lat, lon, label) => addWaypointItem({ lat, lon, label }),
+  onSaveFavorite: (lat, lon, label, icon) => saveFavoritePlace({ name: label, icon: icon || "⭐", lat, lon }),
   onOpenStreetView: (lat, lon, label) => openStreetViewAt(lat, lon, label),
 });
 
@@ -360,9 +405,25 @@ function updateRealGpsProgress(lat, lon, speedKmh) {
   const distToDestM = destPt ? metricDistMeters(lat, lon, destPt.lat, destPt.lon) : Infinity;
   if (distToDestM <= 35) {
     const evRoute = app.result.routes.find((r) => r.id === app.nav.routeId);
-    if (evRoute) tacmr.observe(evRoute.corridor_tag, evRoute.ctxVec, true);
+    if (evRoute) {
+      const actualMin = Math.max(1, Math.round((performance.now() - app.nav.startedAtMs) / 60000));
+      const tStatus = tacmr.observe(evRoute.corridor_tag, evRoute.ctxVec, true);
+      tacmr.recordTrip({
+        origin: app.result.scenario.origin,
+        destination: app.result.scenario.destination,
+        routeName: evRoute.name,
+        corridorTag: evRoute.corridor_tag,
+        vehicleMode: app.vehicleMode,
+        distanceKm: evRoute.distance_km,
+        predictedMin: evRoute.predictive_eta_min,
+        actualMin,
+        stressFreePct: (evRoute.biology && evRoute.biology.stress_free_pct) || 85,
+        tacmrState: tStatus.state,
+        isDemo: false,
+      });
+    }
     speak("Ziel erreicht. Vivia hat die Fahrt im Erfahrungsgedächtnis gespeichert.");
-    showToast("Ziel erreicht · Erfahrungsgedächtnis aktualisiert ✓", 4500);
+    showToast("Ziel erreicht · Fahrtenbuch aktualisiert ✓", 4500);
     stopActiveNavigation();
     return;
   }
@@ -390,6 +451,7 @@ function updateRealGpsProgress(lat, lon, speedKmh) {
   const remMin = Math.max(1, Math.round(evRoute.predictive_eta_min * (1 - app.nav.targetProgress)));
   el.navEta.textContent = `${remMin} min`;
   el.navDistSpeed.textContent = `${remKm} km · ${Math.round(Math.max(0, speedKmh))} km/h (GPS)`;
+  updateSpeedLimitAndHazardHud(scRoute, app.nav.targetProgress, app.nav.currDistMeters, Math.max(0, speedKmh));
 }
 
 // ---------------------------------------------------------------------------
@@ -419,6 +481,7 @@ async function startTatarusPreSimulation() {
     const res = await runTatarusPreSimulation({
       originText: el.originInput.value.trim(),
       destText: dest,
+      waypoints: app.waypoints,
       vehicleMode: app.vehicleMode,
       tomtomKey: app.tomtomKey,
       gps: app.gps,
@@ -426,8 +489,10 @@ async function startTatarusPreSimulation() {
 
     app.result = res;
     app.selectedRouteId = res.recommended_route_id;
+    el.depAdvisorBox.classList.add("hidden");
     geoMap.setVehicleType(app.vehicleMode);
     geoMap.setScenario(res.scenario, res, app.selectedRouteId, true);
+    geoMap.setWaypointMarkers(res.scenario.waypoints || app.waypoints);
 
     // Run visible 3D virtual test-drive probes across all routes FIRST!
     el.simSub.textContent = `VIVIA fährt ${res.routes.length} Routen virtuell ab & bewertet Risiken…`;
@@ -543,6 +608,8 @@ function startActiveNavigation() {
   app.nav.currDistMeters = 0;
   app.nav.totalMeters = (sampler && sampler.totalMeters) || Math.max(100, evRoute.distance_km * 1000);
   app.nav.timeline = buildManeuverTimeline(scRoute.geometry, scRoute.maneuvers);
+  app.nav.incidentTimeline = buildIncidentTimeline(scRoute.geometry, scRoute.incidents || []);
+  app.nav.startedAtMs = performance.now();
   app.nav.elapsedMin = 0;
   app.nav.lastGpsIdx = 0;
   app.nav.lastSpeechMs = performance.now();
@@ -555,8 +622,10 @@ function startActiveNavigation() {
     : null;
 
   el.routeSheet.classList.add("hidden");
+  el.navHazardBanner.classList.add("hidden");
   el.navTopBanner.classList.remove("hidden");
   el.navBottomBar.classList.remove("hidden");
+  updateSpeedLimitAndHazardHud(scRoute, 0, 0, 0);
   if (window.AndroidTatarus && window.AndroidTatarus.setKeepScreenOn) {
     window.AndroidTatarus.setKeepScreenOn(true);
   }
@@ -604,11 +673,25 @@ function startActiveNavigation() {
     const remKm = (evRoute.distance_km * (1 - app.nav.targetProgress)).toFixed(1);
     el.navEta.textContent = `${remMin} min`;
     el.navDistSpeed.textContent = `${remKm} km · ${Math.round(curSpdKmh)} km/h`;
+    updateSpeedLimitAndHazardHud(scRoute, app.nav.targetProgress, app.nav.currDistMeters, curSpdKmh);
 
     if (app.nav.currDistMeters >= app.nav.totalMeters - 5) {
-      tacmr.observe(evRoute.corridor_tag, evRoute.ctxVec, true);
+      const tStatus = tacmr.observe(evRoute.corridor_tag, evRoute.ctxVec, true);
+      tacmr.recordTrip({
+        origin: app.result.scenario.origin,
+        destination: app.result.scenario.destination,
+        routeName: evRoute.name,
+        corridorTag: evRoute.corridor_tag,
+        vehicleMode: app.vehicleMode,
+        distanceKm: evRoute.distance_km,
+        predictedMin: evRoute.predictive_eta_min,
+        actualMin: evRoute.predictive_eta_min,
+        stressFreePct: (evRoute.biology && evRoute.biology.stress_free_pct) || 85,
+        tacmrState: tStatus.state,
+        isDemo: true,
+      });
       speak("Ziel erreicht. Vivia hat die Fahrt im Erfahrungsgedächtnis gespeichert.");
-      showToast("Ziel erreicht · Erfahrungsgedächtnis aktualisiert ✓", 4500);
+      showToast("Ziel erreicht · Fahrtenbuch aktualisiert ✓", 4500);
       stopActiveNavigation();
     }
   }, 250);
@@ -623,6 +706,7 @@ function stopActiveNavigation() {
   app.nav.rerouting = false;
   app.nav.offRouteCount = 0;
   el.navTopBanner.classList.add("hidden");
+  el.navHazardBanner.classList.add("hidden");
   el.navBottomBar.classList.add("hidden");
   el.searchOverlay.classList.remove("hidden");
   if (window.AndroidTatarus && window.AndroidTatarus.setKeepScreenOn) {
@@ -927,3 +1011,389 @@ el.btnKeySave.addEventListener("click", () => {
   el.keyModal.classList.add("hidden");
   showToast(app.tomtomKey ? "TomTom Live-API Key gespeichert ✓" : "TomTom Key entfernt", 2500);
 });
+
+
+// ---------------------------------------------------------------------------
+// VIVIA v1.1 Features: Favorites, Nearby Search, Waypoints, Departure Advisor,
+// Live Speed-Limit & 500m Hazard Warnings, TACMR Trip Logbook
+// ---------------------------------------------------------------------------
+function persistFavorites() {
+  try {
+    localStorage.setItem("vivia_favorites_v1", JSON.stringify(app.favorites));
+  } catch (_) {}
+}
+
+function saveFavoritePlace(place) {
+  if (!place || !place.name) return;
+  const exists = app.favorites.places.some(
+    (p) => p.name.toLowerCase() === place.name.toLowerCase()
+  );
+  if (!exists) {
+    app.favorites.places.unshift({
+      id: Date.now(),
+      name: place.name,
+      icon: place.icon || "⭐",
+      lat: place.lat,
+      lon: place.lon,
+    });
+    if (app.favorites.places.length > 20) app.favorites.places.length = 20;
+    persistFavorites();
+    renderQuickFavorites();
+    renderFavoritesManager();
+    showToast(`⭐ "${place.name}" zu Favoriten hinzugefügt`, 2400);
+  } else {
+    showToast(`"${place.name}" ist bereits in deinen Favoriten`, 2000);
+  }
+}
+
+function renderQuickFavorites() {
+  if (!el.extraFavChips) return;
+  el.extraFavChips.innerHTML = "";
+  for (const fav of app.favorites.places.slice(0, 6)) {
+    const btn = document.createElement("button");
+    btn.className = "quick-chip fav-chip";
+    btn.textContent = `${fav.icon || "⭐"} ${fav.name}`;
+    btn.addEventListener("click", () => {
+      el.destInput.value = (fav.lat !== undefined && fav.lon !== undefined)
+        ? `${fav.name} [${Number(fav.lat).toFixed(5)}, ${Number(fav.lon).toFixed(5)}]`
+        : fav.name;
+      startTatarusPreSimulation();
+    });
+    el.extraFavChips.appendChild(btn);
+  }
+}
+
+function renderFavoritesManager() {
+  if (el.inputFavHome) el.inputFavHome.value = app.favorites.home || "";
+  if (el.inputFavWork) el.inputFavWork.value = app.favorites.work || "";
+  if (!el.favManageList) return;
+  el.favManageList.innerHTML = "";
+  if (!app.favorites.places.length) {
+    el.favManageList.innerHTML = `<div class="lb-card" style="color:#94a3b8;">Noch keine Orte gemerkt. Tippe ein Geschäft oder einen Ort auf der Karte an und wähle „⭐ Merken“.</div>`;
+    return;
+  }
+  for (const fav of app.favorites.places) {
+    const row = document.createElement("div");
+    row.className = "fav-row";
+    row.innerHTML = `
+      <span>${fav.icon || "⭐"} <strong>${fav.name}</strong></span>
+      <div class="nr-btns">
+        <button class="nr-btn fav-go">Los</button>
+        <button class="nr-btn fav-del" style="color:#fca5a5;">✕</button>
+      </div>
+    `;
+    row.querySelector(".fav-go").addEventListener("click", () => {
+      el.settingsModal.classList.add("hidden");
+      el.destInput.value = (fav.lat !== undefined && fav.lon !== undefined)
+        ? `${fav.name} [${Number(fav.lat).toFixed(5)}, ${Number(fav.lon).toFixed(5)}]`
+        : fav.name;
+      startTatarusPreSimulation();
+    });
+    row.querySelector(".fav-del").addEventListener("click", () => {
+      app.favorites.places = app.favorites.places.filter((p) => p.id !== fav.id);
+      persistFavorites();
+      renderQuickFavorites();
+      renderFavoritesManager();
+    });
+    el.favManageList.appendChild(row);
+  }
+}
+
+function openSettingsTab(tabId) {
+  document.querySelectorAll(".modal-tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === tabId);
+  });
+  document.querySelectorAll(".tab-pane").forEach((p) => {
+    p.classList.toggle("hidden", p.id !== tabId);
+  });
+  if (tabId === "tabLogbook") renderTacmrLogbook();
+  if (tabId === "tabFavorites") renderFavoritesManager();
+}
+
+document.querySelectorAll(".modal-tab").forEach((btn) => {
+  btn.addEventListener("click", () => openSettingsTab(btn.dataset.tab));
+});
+
+if (el.chipHome) {
+  el.chipHome.addEventListener("click", () => {
+    if (app.favorites.home) {
+      el.destInput.value = app.favorites.home;
+      startTatarusPreSimulation();
+    } else {
+      el.settingsModal.classList.remove("hidden");
+      openSettingsTab("tabFavorites");
+      showToast("Bitte zuerst deine Zuhause-Adresse speichern", 2600);
+    }
+  });
+}
+if (el.chipWork) {
+  el.chipWork.addEventListener("click", () => {
+    if (app.favorites.work) {
+      el.destInput.value = app.favorites.work;
+      startTatarusPreSimulation();
+    } else {
+      el.settingsModal.classList.remove("hidden");
+      openSettingsTab("tabFavorites");
+      showToast("Bitte zuerst deine Arbeitsadresse speichern", 2600);
+    }
+  });
+}
+if (el.btnSaveHomeWork) {
+  el.btnSaveHomeWork.addEventListener("click", () => {
+    app.favorites.home = (el.inputFavHome.value || "").trim();
+    app.favorites.work = (el.inputFavWork.value || "").trim();
+    persistFavorites();
+    showToast("🏠 Zuhause & 💼 Arbeit gespeichert ✓", 2200);
+  });
+}
+
+// 2. Multi-Stop Waypoints
+function renderWaypointChips() {
+  if (!el.waypointChips) return;
+  if (!app.waypoints.length) {
+    el.waypointChips.classList.add("hidden");
+    el.waypointChips.innerHTML = "";
+    geoMap.setWaypointMarkers([]);
+    return;
+  }
+  el.waypointChips.classList.remove("hidden");
+  el.waypointChips.innerHTML = "";
+  app.waypoints.forEach((wp, idx) => {
+    const chip = document.createElement("span");
+    chip.className = "wp-chip";
+    chip.innerHTML = `<span>${idx + 1}. ${wp.label}</span><button title="Entfernen">×</button>`;
+    chip.querySelector("button").addEventListener("click", () => {
+      app.waypoints.splice(idx, 1);
+      renderWaypointChips();
+    });
+    el.waypointChips.appendChild(chip);
+  });
+  geoMap.setWaypointMarkers(app.waypoints);
+}
+
+function addWaypointItem(wp) {
+  if (!wp || !wp.label) return;
+  if (app.waypoints.length >= 4) {
+    showToast("Maximal 4 Zwischenstopps möglich", 2200);
+    return;
+  }
+  app.waypoints.push(wp);
+  renderWaypointChips();
+  showToast(`➕ Zwischenstopp ${app.waypoints.length}: ${wp.label}`, 2400);
+}
+
+if (el.btnAddStop) {
+  el.btnAddStop.addEventListener("click", () => {
+    const addr = window.prompt("Zwischenstopp eingeben (z. B. Tankstelle, Adresse oder Ort):");
+    if (addr && addr.trim()) {
+      addWaypointItem({ label: addr.trim() });
+    }
+  });
+}
+
+// 3. Nearby Category Search (Tanken, Laden, Parken, Pause, Apotheke)
+document.querySelectorAll(".cat-chip").forEach((chip) => {
+  chip.addEventListener("click", async () => {
+    const catId = chip.dataset.cat;
+    if (app.activeNearbyCat === catId) {
+      app.activeNearbyCat = null;
+      chip.classList.remove("active");
+      el.nearbyResults.classList.add("hidden");
+      geoMap.clearNearbyMarkers();
+      return;
+    }
+    document.querySelectorAll(".cat-chip").forEach((c) => c.classList.remove("active"));
+    chip.classList.add("active");
+    app.activeNearbyCat = catId;
+
+    const c = geoMap.map ? geoMap.map.getCenter() : { lat: app.gps.lat, lng: app.gps.lon };
+    const lat = app.gps.available ? app.gps.lat : c.lat;
+    const lon = app.gps.available ? app.gps.lon : c.lng;
+    showToast(`Suche ${chip.textContent} in der Nähe…`, 1800);
+
+    const { category, items } = await searchNearbyCategory(catId, lat, lon, app.tomtomKey);
+    if (!items.length) {
+      el.nearbyResults.classList.add("hidden");
+      geoMap.clearNearbyMarkers();
+      showToast(`Keine Treffer für ${category.label} im Umkreis gefunden`, 2600);
+      return;
+    }
+
+    geoMap.setNearbyMarkers(items, category.icon);
+    el.nearbyResults.innerHTML = `<div class="nr-header"><span>${category.icon} ${category.label} in der Nähe (${items.length})</span><button id="btnCloseNearby" class="nr-btn">✕</button></div>`;
+    el.nearbyResults.querySelector("#btnCloseNearby").addEventListener("click", () => {
+      app.activeNearbyCat = null;
+      document.querySelectorAll(".cat-chip").forEach((c) => c.classList.remove("active"));
+      el.nearbyResults.classList.add("hidden");
+      geoMap.clearNearbyMarkers();
+    });
+
+    for (const it of items) {
+      const distStr = it.distM >= 1000 ? `${(it.distM / 1000).toFixed(1)} km` : `${it.distM} m`;
+      const row = document.createElement("div");
+      row.className = "nr-item";
+      row.innerHTML = `
+        <div class="nr-info">
+          <div class="nr-name">${it.name}</div>
+          <div class="nr-meta">${distStr}${it.opening_hours ? ` · 🕒 ${it.opening_hours}` : (it.address ? ` · ${it.address}` : "")}</div>
+        </div>
+        <div class="nr-btns">
+          <button class="nr-btn nr-stop">+ Stopp</button>
+          <button class="nr-btn nr-go">Ziel</button>
+        </div>
+      `;
+      row.querySelector(".nr-info").addEventListener("click", () => {
+        if (geoMap.map) {
+          geoMap.map.easeTo({ center: [it.lon, it.lat], zoom: 16.2, duration: 700 });
+          geoMap.showPoiPopup(it.lon, it.lat, { name: it.name, sub: it.sub }, it);
+        }
+      });
+      row.querySelector(".nr-stop").addEventListener("click", () => {
+        addWaypointItem({ lat: it.lat, lon: it.lon, label: it.name });
+      });
+      row.querySelector(".nr-go").addEventListener("click", () => {
+        el.nearbyResults.classList.add("hidden");
+        geoMap.clearNearbyMarkers();
+        el.destInput.value = `${it.name} [${it.lat.toFixed(5)}, ${it.lon.toFixed(5)}]`;
+        startTatarusPreSimulation();
+      });
+      el.nearbyResults.appendChild(row);
+    }
+    el.nearbyResults.classList.remove("hidden");
+  });
+});
+
+// 4. Best Departure Time Prospection Advisor
+if (el.btnDepAdvisor) {
+  el.btnDepAdvisor.addEventListener("click", () => {
+    if (!app.result) return;
+    if (!el.depAdvisorBox.classList.contains("hidden")) {
+      el.depAdvisorBox.classList.add("hidden");
+      return;
+    }
+    const adv = evaluateDepartureOptions(app.result);
+    if (!adv) return;
+    const slotsHtml = adv.slots.map((s) => `
+      <div class="dep-slot ${s.offsetMin === adv.bestOffsetMin ? "best" : ""}">
+        <div>${s.label} (${s.clock})</div>
+        <strong>${s.etaMin} min</strong>
+        <div style="color:${s.stressFreePct >= 75 ? "#34d399" : "#fbbf24"};">${s.stressFreePct}% frei</div>
+      </div>
+    `).join("");
+    el.depAdvisorBox.innerHTML = `
+      <div class="dep-slots">${slotsHtml}</div>
+      <div class="dep-summary">⏱ <strong>VIVIA Prospektion:</strong> ${adv.summary}</div>
+    `;
+    el.depAdvisorBox.classList.remove("hidden");
+    speak(adv.summary);
+  });
+}
+
+// 5. Live Speed-Limit Sign & 500m Hazard Voice Warning in Nav-HUD
+function roundGermanSpeedLimit(rawKmh) {
+  const std = [30, 50, 60, 70, 80, 100, 120, 130];
+  let best = 50, bestDiff = Infinity;
+  for (const s of std) {
+    const d = Math.abs(rawKmh - s);
+    if (d < bestDiff) { bestDiff = d; best = s; }
+  }
+  return best;
+}
+
+let hazardHideTimer = null;
+function updateSpeedLimitAndHazardHud(scRoute, progress, currDistMeters, liveSpeedKmh) {
+  if (el.navSpeedSign) {
+    if (app.vehicleMode !== "auto") {
+      el.navSpeedSign.classList.add("hidden");
+    } else {
+      el.navSpeedSign.classList.remove("hidden");
+      const segs = scRoute.segments || [];
+      const sIdx = Math.min(segs.length - 1, Math.max(0, Math.floor(progress * segs.length)));
+      const rawLim = (segs[sIdx] && segs[sIdx].speed_limit_kmh) || 50;
+      const limit = roundGermanSpeedLimit(rawLim);
+      el.navSpeedSign.textContent = String(limit);
+      el.navSpeedSign.classList.toggle("over", liveSpeedKmh > limit + 5);
+    }
+  }
+
+  // 500m ahead hazard / roadworks voice & banner alert
+  const list = app.nav.incidentTimeline || [];
+  for (const inc of list) {
+    if (inc.warned500) continue;
+    const distAhead = inc.routeDistMeters - currDistMeters;
+    if (distAhead > 30 && distAhead <= 550) {
+      inc.warned500 = true;
+      const label = inc.type === "roadworks"
+        ? "Baustelle"
+        : (inc.type === "closure" ? "Straßensperrung" : "Verkehrsstörung");
+      const icon = inc.type === "roadworks" ? "🚧" : (inc.type === "closure" ? "⛔" : "⚠");
+      const rDist = Math.max(100, Math.round(distAhead / 50) * 50);
+      if (el.navHazardBanner) {
+        el.navHazardBanner.textContent = `${icon} In ${rDist} m: ${label} · ${inc.title || "Vorsicht voraus"}`;
+        el.navHazardBanner.classList.remove("hidden");
+        if (hazardHideTimer) clearTimeout(hazardHideTimer);
+        hazardHideTimer = setTimeout(() => el.navHazardBanner.classList.add("hidden"), 7000);
+      }
+      speak(`Achtung: In ${rDist} Metern ${label} auf deiner Strecke.`);
+      break;
+    }
+  }
+}
+
+// 6. Mein VIVIA-Fahrtenbuch (TACMR)
+function renderTacmrLogbook() {
+  const stats = tacmr.getSummaryStats();
+  if (el.logbookSummary) {
+    el.logbookSummary.innerHTML = `
+      <div class="lb-stat"><strong>${stats.totalTrips}</strong><span>Fahrten</span></div>
+      <div class="lb-stat"><strong>${stats.avgAccuracy ? stats.avgAccuracy + "%" : "–"}</strong><span>Genauigkeit</span></div>
+      <div class="lb-stat"><strong>${stats.avgStressFree ? stats.avgStressFree + "%" : "–"}</strong><span>Ø Stressfrei</span></div>
+    `;
+  }
+  if (el.logbookCorridors) {
+    if (!stats.corridors.length) {
+      el.logbookCorridors.innerHTML = `<div class="lb-card" style="color:#94a3b8;">Noch keine gelernten Korridore. Schließe deine erste Fahrt ab, damit TACMR lernt.</div>`;
+    } else {
+      el.logbookCorridors.innerHTML = stats.corridors.map((c) => `
+        <div class="lb-card">
+          <div class="lb-card-top">
+            <strong>${c.tag}</strong>
+            <span class="pill ${c.state === "VALID_APPLICABLE" ? "pill-ok" : "pill-gray"}">${c.state === "VALID_APPLICABLE" ? "Gelernt ✓" : `${c.samples} Fahrt`}</span>
+          </div>
+          <div style="color:#94a3b8;margin-top:2px;">Zuverlässigkeit: ${c.forecastPct}% · Proben: ${c.samples}</div>
+        </div>
+      `).join("");
+    }
+  }
+  if (el.logbookList) {
+    const trips = tacmr.getTripLog();
+    if (!trips.length) {
+      el.logbookList.innerHTML = "";
+    } else {
+      el.logbookList.innerHTML = trips.slice(0, 15).map((t) => {
+        const dt = new Date(t.timestamp).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+        const modeIcon = t.vehicleMode === "bike" ? "🚲" : (t.vehicleMode === "pedestrian" ? "🚶" : "🚗");
+        return `
+          <div class="lb-card">
+            <div class="lb-card-top">
+              <strong>${modeIcon} ${t.destination}</strong>
+              <span style="color:#38bdf8;font-weight:700;">${t.stressFreePct}% frei</span>
+            </div>
+            <div style="color:#94a3b8;margin-top:2px;">${dt} · ${t.distanceKm} km · Prognose ${t.predictedMin}m vs. Ist ${t.actualMin}m${t.isDemo ? " (Demo)" : ""}</div>
+          </div>
+        `;
+      }).join("");
+    }
+  }
+}
+
+if (el.btnClearLogbook) {
+  el.btnClearLogbook.addEventListener("click", () => {
+    tacmr.clearTripLog();
+    renderTacmrLogbook();
+    showToast("Fahrtenbuch geleert", 2000);
+  });
+}
+
+// Initial render of saved favorites on startup
+renderQuickFavorites();

@@ -385,7 +385,12 @@ def _traffic_level_from_ratio(ratio: float, available: bool) -> str:
 
 
 def _fetch_osrm_routes(
-    o_lat: float, o_lon: float, d_lat: float, d_lon: float, vehicle_mode: str
+    o_lat: float,
+    o_lon: float,
+    d_lat: float,
+    d_lon: float,
+    vehicle_mode: str,
+    waypoints: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     profile_map = {
         "auto": ("https://routing.openstreetmap.de/routed-car/route/v1/driving", "OSM FOSSGIS Car"),
@@ -393,8 +398,13 @@ def _fetch_osrm_routes(
         "pedestrian": ("https://routing.openstreetmap.de/routed-foot/route/v1/driving", "OSM FOSSGIS Foot"),
     }
     base_url, provider_name = profile_map.get(vehicle_mode, profile_map["auto"])
-    coords_str = f"{o_lon:.6f},{o_lat:.6f};{d_lon:.6f},{d_lat:.6f}"
-    query = "?alternatives=3&overview=full&steps=true&geometries=geojson"
+    pts = [(o_lon, o_lat)]
+    for wp in (waypoints or []):
+        pts.append((float(wp["lon"]), float(wp["lat"])))
+    pts.append((d_lon, d_lat))
+    coords_str = ";".join(f"{lon:.6f},{lat:.6f}" for lon, lat in pts)
+    alts = 1 if waypoints else 3
+    query = f"?alternatives={alts}&overview=full&steps=true&geometries=geojson"
 
     errors = []
     try:
@@ -537,12 +547,30 @@ def fetch_geographic_scenario(
     hour: float = 8.25,
     extra_incident_min: float = 0.0,
     tomtom_api_key: str = "",
+    waypoints: list[Any] | None = None,
 ) -> dict[str, Any]:
     """Fetches real geographic routes, live multi-point weather + DWD alerts, and live/simulated traffic."""
     o_lat, o_lon, o_label = geocode_place(origin)
     d_lat, d_lon, d_label = geocode_place(destination)
 
-    osrm_routes, routing_provider = _fetch_osrm_routes(o_lat, o_lon, d_lat, d_lon, vehicle_mode)
+    resolved_wps: list[dict[str, Any]] = []
+    for wp in (waypoints or []):
+        if isinstance(wp, dict) and wp.get("lat") is not None and wp.get("lon") is not None:
+            resolved_wps.append({"lat": float(wp["lat"]), "lon": float(wp["lon"]), "label": str(wp.get("label") or "Stopp")})
+        elif isinstance(wp, dict) and wp.get("label"):
+            try:
+                wlat, wlon, wlbl = geocode_place(str(wp["label"]))
+                resolved_wps.append({"lat": wlat, "lon": wlon, "label": wlbl})
+            except Exception:
+                pass
+        elif isinstance(wp, str) and wp.strip():
+            try:
+                wlat, wlon, wlbl = geocode_place(wp.strip())
+                resolved_wps.append({"lat": wlat, "lon": wlon, "label": wlbl})
+            except Exception:
+                pass
+
+    osrm_routes, routing_provider = _fetch_osrm_routes(o_lat, o_lon, d_lat, d_lon, vehicle_mode, resolved_wps)
     weather = fetch_route_weather(o_lat, o_lon, d_lat, d_lon)
 
     effective_tomtom_key = (tomtom_api_key or "").strip() or os.environ.get("TOMTOM_API_KEY", "").strip()
@@ -588,7 +616,7 @@ def fetch_geographic_scenario(
             total_min = max(1.0, (total_km / base_avg_kmh) * 60.0)
 
         legs = r.get("legs", [])
-        raw_steps = legs[0].get("steps", []) if legs else []
+        raw_steps = [st for leg in legs for st in leg.get("steps", [])]
         maneuvers: list[dict[str, Any]] = []
         top_roads: list[str] = []
         for st in raw_steps:
@@ -782,6 +810,7 @@ def fetch_geographic_scenario(
         "destination_display": d_label,
         "origin_coord": [o_lon, o_lat],
         "destination_coord": [d_lon, d_lat],
+        "waypoints": resolved_wps,
         "bbox": [min_lon, min_lat, max_lon, max_lat],
         "vehicle_mode": vehicle_mode,
         "traffic_mode": traffic_mode,

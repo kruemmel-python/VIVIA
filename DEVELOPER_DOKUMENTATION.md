@@ -193,3 +193,23 @@ adb shell monkey -p com.tatarus.navigator -c android.intent.category.LAUNCHER 1
 | **OSRM (`routing.openstreetmap.de`)** | Routing-Fallback (Auto, Fahrrad, Fußgänger) | OpenStreetMap FOSSGIS |
 | **Open-Meteo & BrightSky (DWD)** | Live-Wetter & amtliche Unwetterwarnungen | Kostenlos / CC-BY / DWD Open Data |
 | **Wikimedia Commons** | Freie Umgebungsfotos (Street View) | CC-BY-SA / Public Domain |
+
+
+---
+
+## 8. Neu in v1.1.0 – Erweiterte Alltag- & Prospektions-Funktionen
+
+1. **Interaktive POI-Geschäftsinfos (`_detectPoiAtPoint`, `fetchPoiDetails`):**
+   - Klick/Tipp auf beliebige Kartensymbole (Geschäfte, Cafés, Packstationen, Bahnhöfe) lädt über **Nominatim `extratags=1`** (plus TomTom POI Search v2 Fallback) Öffnungszeiten, Adresse, Etage, Telefon, Website und Barrierefreiheit nach.
+2. **Favoriten & Zuhause/Arbeit (`vivia_favorites_v1`):**
+   - 1-Tap-Schnellstart für *Zuhause*, *Arbeit* und gemerkte Orte (`⭐ Merken` direkt aus dem POI-/Karten-Popup), verwaltbar im Menü-Tab `⭐ Favoriten`.
+3. **Umkreis-Schnellsuche (`searchNearbyCategory`):**
+   - Kategorien `⛽ Tanken`, `⚡ Laden`, `🅿️ Parken`, `☕ Pause`, `💊 Apotheke` über TomTom POI Search v2 + Nominatim-Fallback mit Kartenmarkern (`setNearbyMarkers`), Öffnungszeiten, Distanz und Direkt-Buttons (`Ziel`, `+ Stopp`).
+4. **Multi-Stopp-Zwischenstopps (`waypoints`):**
+   - Native Unterstützung mehrerer Wegpunkte in `fetchTomTomRoutes` (`lat1,lon1:wp1:dest`), OSRM (`lon1,lat1;wp1;dest`) und Desktop `data_providers.py`, inkl. nummerierter orangefarbener Wegpunkt-Marker (`setWaypointMarkers`).
+5. **„Beste Abfahrtszeit“-Prospektion (`evaluateDepartureOptions`):**
+   - Vergleicht automatisch **Jetzt**, **+15 min**, **+30 min** und **+60 min** auf Basis der Berufsverkehrs- und Wetterkurve sowie des TATARUS-Stressmodells inkl. Sprach-Empfehlung.
+6. **Live-Tempolimit & 500-m-Gefahrenvorwarnung (`buildIncidentTimeline`, `updateSpeedLimitAndHazardHud`):**
+   - Rundes deutsches Tempolimit-Zeichen im Navigations-HUD (pulsiert bei Überschreitung > 5 km/h) plus akustische & visuelle Vorwarnung 500 m vor Baustellen/Sperrungen/Staus.
+7. **Mein VIVIA-Fahrtenbuch (`tacmr.recordTrip`, `vivia_trip_log_v1`):**
+   - Persistente Übersicht im Menü-Tab `📊 Fahrtenbuch` über gelernte TACMR-Korridore, Fahrtenzahl, Prognose-Genauigkeit (%) und durchschnittliche Stressfreiheit.

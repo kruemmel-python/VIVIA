@@ -100,21 +100,47 @@
       <input id="visRange" type="range" min="0.15" max="1" step="0.05" value="0.90" />
     </div>
     <div class="ctx-actions">
-      <button id="btnSettings" class="btn btn-ghost" title="Einstellungen, TTS-Stimmen & App-Info">⚙ Einstellungen</button>
+      <button id="btnAddStopDesk" class="btn btn-ghost" title="Zwischenstopp zur Route hinzufügen">➕ Stopp</button>
+      <button id="btnSettings" class="btn btn-ghost" title="Einstellungen, Fahrtenbuch, Favoriten &amp; Info">⚙ Menü</button>
       <button id="btnApiKey" class="btn btn-ghost" title="TomTom Traffic API-Key für echte Live-Verkehrsdaten konfigurieren">🔑 Live-API</button>
       <button id="btnInjectJam" class="btn btn-warn" title="Verkehrsstörung auf Route A simulieren">+ Störung Route A</button>
       <button id="btnReset" class="btn btn-ghost">Reset</button>
     </div>
   </section>
 
+  <!-- Quick Bar: 1-Tap Favorites, Waypoints & Nearby Category Search -->
+  <section class="vivia-quickbar">
+    <div class="vq-group">
+      <button id="deskChipHome" class="vq-chip vq-fav">🏠 Zuhause</button>
+      <button id="deskChipWork" class="vq-chip vq-fav">💼 Arbeit</button>
+      <span id="deskExtraFavs" class="vq-group"></span>
+    </div>
+    <div id="deskWaypointChips" class="vq-group hidden"></div>
+    <div class="vq-group">
+      <button class="vq-chip desk-cat-chip" data-cat="fuel">⛽ Tanken</button>
+      <button class="vq-chip desk-cat-chip" data-cat="charging">⚡ Laden</button>
+      <button class="vq-chip desk-cat-chip" data-cat="parking">🅿️ Parken</button>
+      <button class="vq-chip desk-cat-chip" data-cat="cafe">☕ Pause</button>
+      <button class="vq-chip desk-cat-chip" data-cat="pharmacy">💊 Apotheke</button>
+    </div>
+  </section>
+  <div id="deskNearbyBar" class="desk-nearby-bar hidden"></div>
+
   <!-- Settings & App Info Modal (Developer Info + eSpeak NG / TTS Voice Config) -->
   <div id="settingsModal" class="modal hidden">
     <div class="modal-box modal-wide">
       <div class="sv-header">
-        <h3>⚙ Einstellungen &amp; Über VIVIA</h3>
+        <h3>⚙ VIVIA Menü</h3>
         <button id="btnCloseSettings" class="btn btn-small">✕</button>
       </div>
 
+      <div class="desk-tabs">
+        <button class="desk-tab active" data-tab="deskTabTts">⚙ Stimme &amp; Info</button>
+        <button class="desk-tab" data-tab="deskTabLogbook">📊 Fahrtenbuch (TACMR)</button>
+        <button class="desk-tab" data-tab="deskTabFavs">⭐ Favoriten</button>
+      </div>
+
+      <div id="deskTabTts" class="desk-tab-pane">
       <div class="about-card">
         <div class="about-title">VIVIA</div>
         <div class="about-sub">Erst erleben. Dann navigieren. · Powered by TATARUS C++20 SDK</div>
@@ -159,6 +185,28 @@
           <button id="btnSaveSettings" class="btn btn-primary">Speichern</button>
         </div>
       </div>
+      </div>
+
+      <div id="deskTabLogbook" class="desk-tab-pane hidden">
+        <div id="deskLogbookStats" class="desk-lb-stats"></div>
+        <div id="deskLogbookList" class="desk-lb-list"></div>
+        <div class="modal-actions">
+          <button id="btnDeskClearLog" class="btn btn-ghost">Verlauf löschen</button>
+        </div>
+      </div>
+
+      <div id="deskTabFavs" class="desk-tab-pane hidden">
+        <div class="tts-field">
+          <label for="deskFavHomeInput">🏠 Zuhause-Adresse</label>
+          <input id="deskFavHomeInput" type="text" placeholder="z. B. Wintergartenstraße, Leipzig" />
+        </div>
+        <div class="tts-field">
+          <label for="deskFavWorkInput">💼 Arbeit-Adresse</label>
+          <input id="deskFavWorkInput" type="text" placeholder="z. B. Augustusplatz 10, Leipzig" />
+        </div>
+        <button id="btnDeskSaveHomeWork" class="btn btn-primary" style="width:100%;margin:6px 0 10px;">Zuhause &amp; Arbeit speichern</button>
+        <div id="deskFavList" class="desk-lb-list"></div>
+      </div>
     </div>
   </div>
 
@@ -196,6 +244,8 @@
           Lade reale OpenStreetMap-Routen und starte TATARUS virtuelle Probefahrt…
         </p>
         <div id="experienceReportBox" class="exp-report-box hidden"></div>
+        <button id="btnDeskDepAdvisor" class="btn btn-ghost" style="width:100%;margin-bottom:8px;border-color:rgba(34,211,238,0.45);color:#67e8f9;">⏱ Wann am entspanntesten losfahren?</button>
+        <div id="deskDepAdvisorBox" class="desk-dep-box hidden"></div>
         <div class="drive-controls">
           <button id="btnStartDrive" class="btn btn-accent">▶ Fahrt starten</button>
           <button id="btnStopDrive" class="btn btn-ghost" disabled>■ Stopp</button>
@@ -253,6 +303,7 @@
           <button class="chip-btn" id="btnStreetView">👁 Street-View</button>
         </div>
         <span id="simPhaseBadge" class="badge badge-neutral">Lade Karte…</span>
+        <span id="deskSpeedSign" class="desk-speed-sign hidden" title="Aktuelles Tempolimit">50</span>
       </div>
 
       <div class="map-wrap">

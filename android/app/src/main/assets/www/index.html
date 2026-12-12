@@ -31,7 +31,9 @@
       <div class="search-row">
         <span class="pin-dot start-dot"></span>
         <input id="originInput" type="text" value="Mein Standort (GPS)" placeholder="Start (oder Mein Standort)" />
+        <button id="btnAddStop" class="btn-mini-stop" title="Zwischenstopp hinzufügen">+ Stopp</button>
       </div>
+      <div id="waypointChips" class="waypoint-chips hidden"></div>
       <div class="search-divider"></div>
       <div class="search-row">
         <span class="pin-dot dest-dot"></span>
@@ -48,6 +50,20 @@
       <button class="mode-chip" data-vehicle="bike">🚲 Fahrrad</button>
       <button class="mode-chip" data-vehicle="pedestrian">🚶 Fußgänger</button>
     </div>
+
+    <!-- 1-Tap Favorites (Zuhause / Arbeit / Gemerkt) + Nearby Category Search -->
+    <div id="quickStrip" class="quick-strip">
+      <button id="chipHome" class="quick-chip fav-chip" title="Zuhause (1-Tap Navigation)">🏠 Zuhause</button>
+      <button id="chipWork" class="quick-chip fav-chip" title="Arbeit (1-Tap Navigation)">💼 Arbeit</button>
+      <span id="extraFavChips" class="extra-fav-chips"></span>
+      <button class="quick-chip cat-chip" data-cat="fuel">⛽ Tanken</button>
+      <button class="quick-chip cat-chip" data-cat="charging">⚡ Laden</button>
+      <button class="quick-chip cat-chip" data-cat="parking">🅿️ Parken</button>
+      <button class="quick-chip cat-chip" data-cat="cafe">☕ Pause</button>
+      <button class="quick-chip cat-chip" data-cat="pharmacy">💊 Apotheke</button>
+    </div>
+
+    <div id="nearbyResults" class="nearby-results hidden"></div>
   </div>
 
   <!-- Phase 1: TATARUS Virtual Test-Drive Running Pill -->
@@ -68,6 +84,9 @@
     </div>
     <button id="btnMute" class="icon-btn" title="Sprachausgabe">🔊</button>
   </div>
+
+  <!-- 500m Hazard / Roadworks Warning Pill during Active Navigation -->
+  <div id="navHazardBanner" class="nav-hazard-banner hidden"></div>
 
   <!-- Floating Alert Toast (auto-dismiss) -->
   <div id="toast" class="toast hidden"></div>
@@ -121,6 +140,13 @@
 
     <div id="briefingBox" class="briefing-box"></div>
     <div id="dwdBox" class="dwd-box hidden"></div>
+
+    <!-- Best Departure Time Prospection Advisor -->
+    <div class="dep-advisor-wrap">
+      <button id="btnDepAdvisor" class="btn-dep-advisor">⏱ Wann am entspanntesten losfahren?</button>
+      <div id="depAdvisorBox" class="dep-advisor-box hidden"></div>
+    </div>
+
     <div id="routeList" class="route-list"></div>
 
     <div class="sheet-footer">
@@ -135,58 +161,95 @@
     </div>
   </div>
 
-  <!-- Phase 3: Active Navigation Bottom Bar -->
+  <!-- Phase 3: Active Navigation Bottom Bar (with Live Speed-Limit Sign) -->
   <div id="navBottomBar" class="nav-bottom-bar hidden">
-    <div class="nav-metrics">
-      <strong id="navEta">39 min</strong>
-      <span id="navDistSpeed">42.0 km · 0 km/h</span>
+    <div class="nav-left-group">
+      <div id="navSpeedSign" class="speed-sign" title="Aktuelles Tempolimit">50</div>
+      <div class="nav-metrics">
+        <strong id="navEta">39 min</strong>
+        <span id="navDistSpeed">42.0 km · 0 km/h</span>
+      </div>
     </div>
     <button id="btnStopNav" class="btn-stop">Beenden</button>
   </div>
 
-  <!-- Settings & About Modal (Developer Info + eSpeak NG / Android TTS Voices) -->
+  <!-- Settings, TACMR Logbook & Favorites Modal -->
   <div id="settingsModal" class="modal hidden">
     <div class="modal-box settings-box">
       <div class="sv-top">
-        <h3>⚙ Einstellungen &amp; Info</h3>
+        <h3>⚙ VIVIA Menü</h3>
         <button id="btnSettingsClose" class="btn-secondary sv-close">✕</button>
       </div>
 
-      <div class="about-card">
-        <div class="about-title">VIVIA</div>
-        <div class="about-sub">Erst erleben. Dann navigieren. · Powered by TATARUS</div>
-        <div class="about-row"><span>Developer:</span><strong>Ralf Krümmel</strong></div>
-        <div class="about-row">
-          <span>GitHub:</span>
-          <a href="https://github.com/kruemmel-python" class="about-link">github.com/kruemmel-python</a>
+      <div class="modal-tabs">
+        <button class="modal-tab active" data-tab="tabSettings">⚙ Stimme</button>
+        <button class="modal-tab" data-tab="tabLogbook">📊 Fahrtenbuch</button>
+        <button class="modal-tab" data-tab="tabFavorites">⭐ Favoriten</button>
+      </div>
+
+      <!-- Tab 1: TTS & Info -->
+      <div id="tabSettings" class="tab-pane">
+        <div class="about-card">
+          <div class="about-title">VIVIA</div>
+          <div class="about-sub">Erst erleben. Dann navigieren. · Powered by TATARUS</div>
+          <div class="about-row"><span>Developer:</span><strong>Ralf Krümmel</strong></div>
+          <div class="about-row">
+            <span>GitHub:</span>
+            <a href="https://github.com/kruemmel-python" class="about-link">github.com/kruemmel-python</a>
+          </div>
+          <div class="about-row">
+            <span>eSpeak NG:</span>
+            <a href="https://github.com/espeak-ng/espeak-ng" class="about-link">espeak-ng/espeak-ng</a>
+          </div>
         </div>
-        <div class="about-row">
-          <span>eSpeak NG:</span>
-          <a href="https://github.com/espeak-ng/espeak-ng" class="about-link">espeak-ng/espeak-ng</a>
+
+        <div class="tts-box">
+          <div class="tts-title">🔊 TTS-Engine &amp; Stimmen</div>
+          <label class="tts-lbl">TTS-Engine (Android / eSpeak NG)
+            <select id="ttsEngineSelect"></select>
+          </label>
+          <div id="espeakStatus" class="tts-hint">Lade installierte TTS-Engines…</div>
+          <label class="tts-lbl">Stimme
+            <select id="ttsVoiceSelect"></select>
+          </label>
+          <div class="tts-sliders">
+            <label class="tts-lbl">Tempo: <strong id="ttsRateVal">1.0x</strong>
+              <input id="ttsRateRange" type="range" min="0.6" max="1.6" step="0.05" value="1.0" />
+            </label>
+            <label class="tts-lbl">Tonhöhe: <strong id="ttsPitchVal">1.0</strong>
+              <input id="ttsPitchRange" type="range" min="0.6" max="1.5" step="0.05" value="1.0" />
+            </label>
+          </div>
+          <div class="modal-actions">
+            <button id="btnTestTts" class="btn-secondary">🔊 Testen</button>
+            <button id="btnSaveTts" class="btn-nav-start">Speichern</button>
+          </div>
         </div>
       </div>
 
-      <div class="tts-box">
-        <div class="tts-title">🔊 TTS-Engine &amp; Stimmen</div>
-        <label class="tts-lbl">TTS-Engine (Android / eSpeak NG)
-          <select id="ttsEngineSelect"></select>
-        </label>
-        <div id="espeakStatus" class="tts-hint">Lade installierte TTS-Engines…</div>
-        <label class="tts-lbl">Stimme
-          <select id="ttsVoiceSelect"></select>
-        </label>
-        <div class="tts-sliders">
-          <label class="tts-lbl">Tempo: <strong id="ttsRateVal">1.0x</strong>
-            <input id="ttsRateRange" type="range" min="0.6" max="1.6" step="0.05" value="1.0" />
-          </label>
-          <label class="tts-lbl">Tonhöhe: <strong id="ttsPitchVal">1.0</strong>
-            <input id="ttsPitchRange" type="range" min="0.6" max="1.5" step="0.05" value="1.0" />
-          </label>
-        </div>
+      <!-- Tab 2: Mein VIVIA-Fahrtenbuch (TACMR) -->
+      <div id="tabLogbook" class="tab-pane hidden">
+        <div id="logbookSummary" class="logbook-summary"></div>
+        <div id="logbookCorridors" class="logbook-corridors"></div>
+        <div id="logbookList" class="logbook-list"></div>
         <div class="modal-actions">
-          <button id="btnTestTts" class="btn-secondary">🔊 Testen</button>
-          <button id="btnSaveTts" class="btn-nav-start">Speichern</button>
+          <button id="btnClearLogbook" class="btn-secondary">Verlauf löschen</button>
         </div>
+      </div>
+
+      <!-- Tab 3: Zuhause, Arbeit & Favoriten -->
+      <div id="tabFavorites" class="tab-pane hidden">
+        <div class="fav-editor">
+          <label class="tts-lbl">🏠 Zuhause-Adresse
+            <input id="inputFavHome" type="text" placeholder="z. B. Wintergartenstraße, Leipzig" />
+          </label>
+          <label class="tts-lbl">💼 Arbeit-Adresse
+            <input id="inputFavWork" type="text" placeholder="z. B. Augustusplatz 10, Leipzig" />
+          </label>
+          <button id="btnSaveHomeWork" class="btn-nav-start" style="width:100%;margin-top:6px;">Zuhause &amp; Arbeit speichern</button>
+        </div>
+        <div class="tts-title" style="margin-top:12px;">⭐ Gespeicherte Orte</div>
+        <div id="favManageList" class="fav-manage-list"></div>
       </div>
     </div>
   </div>

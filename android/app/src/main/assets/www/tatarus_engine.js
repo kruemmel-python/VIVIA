@@ -112,7 +112,9 @@ function trafficLevel(ratio, available) {
 class LocalTacmrMemory {
   constructor() {
     this.key = "tatarus_android_tacmr_v1";
+    this.logKey = "vivia_trip_log_v1";
     this.store = this._load();
+    this.tripLog = this._loadLog();
   }
 
   _load() {
@@ -123,9 +125,24 @@ class LocalTacmrMemory {
     }
   }
 
+  _loadLog() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(this.logKey) || "[]");
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
   _save() {
     try {
       localStorage.setItem(this.key, JSON.stringify(this.store));
+    } catch (_) {}
+  }
+
+  _saveLog() {
+    try {
+      localStorage.setItem(this.logKey, JSON.stringify(this.tripLog.slice(0, 80)));
     } catch (_) {}
   }
 
@@ -161,6 +178,61 @@ class LocalTacmrMemory {
     this.store[competence] = rec;
     this._save();
     return this.status(competence, ctx);
+  }
+
+  recordTrip(entry) {
+    const item = {
+      id: Date.now(),
+      timestamp: new Date().toISOString(),
+      origin: entry.origin || "Standort",
+      destination: entry.destination || "Ziel",
+      routeName: entry.routeName || "Route",
+      corridorTag: entry.corridorTag || "",
+      vehicleMode: entry.vehicleMode || "auto",
+      distanceKm: Number(entry.distanceKm || 0),
+      predictedMin: Math.round(Number(entry.predictedMin || 0)),
+      actualMin: Math.round(Number(entry.actualMin || entry.predictedMin || 0)),
+      stressFreePct: Math.round(Number(entry.stressFreePct || 85)),
+      tacmrState: entry.tacmrState || "VALID_APPLICABLE",
+      isDemo: Boolean(entry.isDemo),
+    };
+    this.tripLog.unshift(item);
+    if (this.tripLog.length > 80) this.tripLog.length = 80;
+    this._saveLog();
+    return item;
+  }
+
+  getTripLog() {
+    return this.tripLog;
+  }
+
+  clearTripLog() {
+    this.tripLog = [];
+    this._saveLog();
+  }
+
+  getSummaryStats() {
+    const corridors = Object.entries(this.store).map(([tag, rec]) => ({
+      tag,
+      samples: rec.samples || 0,
+      forecastPct: Math.round((rec.forecast || 0.5) * 100),
+      state: (rec.samples || 0) >= 2 ? "VALID_APPLICABLE" : "INSUFFICIENTLY_VERIFIED",
+    }));
+    const trips = this.tripLog;
+    const totalTrips = trips.length;
+    const avgStressFree = totalTrips
+      ? Math.round(trips.reduce((s, t) => s + (t.stressFreePct || 80), 0) / totalTrips)
+      : 0;
+    const avgAccuracy = totalTrips
+      ? Math.round(
+          trips.reduce((s, t) => {
+            const pred = Math.max(1, t.predictedMin || 1);
+            const err = Math.abs((t.actualMin || pred) - pred) / pred;
+            return s + Math.max(0, 1 - err) * 100;
+          }, 0) / totalTrips
+        )
+      : 0;
+    return { totalTrips, avgStressFree, avgAccuracy, corridors };
   }
 }
 
@@ -407,6 +479,73 @@ export async function reverseGeocode(lat, lon) {
   }
 }
 
+export async function fetchPoiDetails(lat, lon, poiName = "", tomtomKey = "") {
+  const details = {};
+  const qName = (poiName || "").trim();
+
+  // 1. Primary: Nominatim bounded search with extratags=1 (fast ~200ms, full OSM opening_hours/phone/website/wheelchair/level!)
+  if (qName) {
+    try {
+      const vb = `${(lon - 0.004).toFixed(5)},${(lat + 0.003).toFixed(5)},${(lon + 0.004).toFixed(5)},${(lat - 0.003).toFixed(5)}`;
+      const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(qName)}&viewbox=${vb}&bounded=1&extratags=1&addressdetails=1&format=json&limit=5&accept-language=de`;
+      const data = await fetchJson(url);
+      if (Array.isArray(data) && data.length > 0) {
+        let best = data[0];
+        let bestD = Infinity;
+        for (const it of data) {
+          const d = haversineKm(lon, lat, parseFloat(it.lon), parseFloat(it.lat));
+          if (d < bestD) { bestD = d; best = it; }
+        }
+        const xt = best.extratags || {};
+        const a = best.address || {};
+        if (xt.opening_hours) details.opening_hours = xt.opening_hours;
+        const street = [a.road || a.pedestrian || a.footway || "", a.house_number || ""].filter(Boolean).join(" ").trim();
+        const city = [a.postcode || "", a.city || a.town || a.village || ""].filter(Boolean).join(" ").trim();
+        const addr = [street, city].filter(Boolean).join(", ").trim();
+        if (addr) details.address = addr;
+        if (xt.phone || xt["contact:phone"]) details.phone = xt.phone || xt["contact:phone"];
+        if (xt.website || xt["contact:website"]) details.website = xt.website || xt["contact:website"];
+        if (xt.wheelchair) details.wheelchair = xt.wheelchair;
+        if (xt.level !== undefined) details.level = String(xt.level);
+        if (xt.cuisine) details.cuisine = String(xt.cuisine).replace(/;/g, ", ");
+        if (xt.operator) details.operator = xt.operator;
+        if (xt.description) details.description = String(xt.description).slice(0, 140);
+        if (best.type && best.type !== "yes") details.category_sub = best.type;
+      }
+    } catch (_) {}
+  }
+
+  // 2. Supplement with TomTom POI Search v2 if key is present and opening_hours/phone are still missing
+  if (tomtomKey && qName && (!details.opening_hours || !details.phone)) {
+    try {
+      const url = `https://api.tomtom.com/search/2/poiSearch/${encodeURIComponent(qName)}.json?lat=${lat.toFixed(6)}&lon=${lon.toFixed(6)}&radius=120&limit=3&openingHours=nextSevenDays&language=de-DE&key=${encodeURIComponent(tomtomKey.trim())}`;
+      const tt = await fetchJson(url);
+      const hit = (tt.results && tt.results[0]) || null;
+      if (hit) {
+        const poi = hit.poi || {};
+        const addr = hit.address || {};
+        if (!details.phone && poi.phone) details.phone = poi.phone;
+        if (!details.website && poi.url) details.website = poi.url;
+        if (!details.address && addr.freeformAddress) details.address = addr.freeformAddress;
+        if (!details.opening_hours && poi.openingHours && Array.isArray(poi.openingHours.timeRanges) && poi.openingHours.timeRanges.length > 0) {
+          const tr = poi.openingHours.timeRanges[0];
+          if (tr.startTime && tr.endTime) {
+            const pad2 = (n) => String(n).padStart(2, "0");
+            details.opening_hours = `Heute ${pad2(tr.startTime.hour)}:${pad2(tr.startTime.minute)}–${pad2(tr.endTime.hour)}:${pad2(tr.endTime.minute)}`;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (!details.address) {
+    try {
+      details.address = await reverseGeocode(lat, lon);
+    } catch (_) {}
+  }
+  return details;
+}
+
 export async function fetchStreetViewPhotos(lat, lon) {
   const photos = [];
   for (const radius of [450, 1500]) {
@@ -430,21 +569,171 @@ export async function fetchStreetViewPhotos(lat, lon) {
   };
 }
 
-async function fetchTomTomRoutes(origin, dest, vehicleMode, apiKey, fastReroute) {
+export const NEARBY_CATEGORIES = [
+  { id: "fuel", icon: "⛽", label: "Tanken", ttQuery: "Tankstelle", osmQuery: "Tankstelle", sub: "fuel" },
+  { id: "charging", icon: "⚡", label: "Laden", ttQuery: "Ladestation", osmQuery: "Ladestation", sub: "charging_station" },
+  { id: "parking", icon: "🅿️", label: "Parken", ttQuery: "Parkhaus", osmQuery: "Parkhaus", sub: "parking" },
+  { id: "cafe", icon: "☕", label: "Pause", ttQuery: "Cafe", osmQuery: "Cafe", sub: "cafe" },
+  { id: "pharmacy", icon: "💊", label: "Apotheke", ttQuery: "Apotheke", osmQuery: "Apotheke", sub: "pharmacy" },
+];
+
+export async function searchNearbyCategory(catId, lat, lon, tomtomKey = "") {
+  const cat = NEARBY_CATEGORIES.find((c) => c.id === catId) || NEARBY_CATEGORIES[0];
+  const results = [];
+
+  if (tomtomKey && tomtomKey.trim()) {
+    try {
+      const url = `https://api.tomtom.com/search/2/poiSearch/${encodeURIComponent(cat.ttQuery)}.json?lat=${lat.toFixed(6)}&lon=${lon.toFixed(6)}&radius=5000&limit=8&openingHours=nextSevenDays&language=de-DE&key=${encodeURIComponent(tomtomKey.trim())}`;
+      const tt = await fetchJson(url);
+      for (const hit of (tt.results || [])) {
+        const pos = hit.position || {};
+        if (pos.lat === undefined || pos.lon === undefined) continue;
+        const poi = hit.poi || {};
+        const addr = hit.address || {};
+        let oh = "";
+        if (poi.openingHours && Array.isArray(poi.openingHours.timeRanges) && poi.openingHours.timeRanges.length > 0) {
+          const tr = poi.openingHours.timeRanges[0];
+          if (tr.startTime && tr.endTime) {
+            const p2 = (n) => String(n).padStart(2, "0");
+            oh = `Heute ${p2(tr.startTime.hour)}:${p2(tr.startTime.minute)}–${p2(tr.endTime.hour)}:${p2(tr.endTime.minute)}`;
+          }
+        }
+        const distM = hit.dist !== undefined ? Math.round(hit.dist) : Math.round(haversineKm(lon, lat, pos.lon, pos.lat) * 1000);
+        results.push({
+          name: poi.name || cat.label,
+          lat: pos.lat,
+          lon: pos.lon,
+          distM,
+          address: addr.freeformAddress || "",
+          phone: poi.phone || "",
+          website: poi.url || "",
+          opening_hours: oh,
+          sub: cat.sub,
+          icon: cat.icon,
+        });
+      }
+    } catch (_) {}
+  }
+
+  if (results.length === 0) {
+    try {
+      const vb = `${(lon - 0.045).toFixed(5)},${(lat + 0.032).toFixed(5)},${(lon + 0.045).toFixed(5)},${(lat - 0.032).toFixed(5)}`;
+      const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(cat.osmQuery)}&viewbox=${vb}&bounded=1&extratags=1&addressdetails=1&format=json&limit=8&accept-language=de`;
+      const data = await fetchJson(url);
+      for (const it of (Array.isArray(data) ? data : [])) {
+        const iLat = parseFloat(it.lat);
+        const iLon = parseFloat(it.lon);
+        const xt = it.extratags || {};
+        const a = it.address || {};
+        const street = [a.road || a.pedestrian || "", a.house_number || ""].filter(Boolean).join(" ").trim();
+        const city = [a.postcode || "", a.city || a.town || a.village || ""].filter(Boolean).join(" ").trim();
+        results.push({
+          name: it.name || String(it.display_name || cat.label).split(",")[0],
+          lat: iLat,
+          lon: iLon,
+          distM: Math.round(haversineKm(lon, lat, iLon, iLat) * 1000),
+          address: [street, city].filter(Boolean).join(", "),
+          phone: xt.phone || xt["contact:phone"] || "",
+          website: xt.website || xt["contact:website"] || "",
+          opening_hours: xt.opening_hours || "",
+          wheelchair: xt.wheelchair || "",
+          sub: cat.sub,
+          icon: cat.icon,
+        });
+      }
+    } catch (_) {}
+  }
+
+  results.sort((a, b) => a.distM - b.distM);
+  return { category: cat, items: results.slice(0, 8) };
+}
+
+export function evaluateDepartureOptions(evalRes) {
+  if (!evalRes || !evalRes.routes || !evalRes.routes.length) return null;
+  const best = evalRes.routes.find((r) => r.id === evalRes.recommended_route_id) || evalRes.routes[0];
+  const baseMin = Number(best.predictive_eta_min || 15);
+  const baseStress = Number((best.biology && best.biology.stress_level_pct) || 15);
+  const isAuto = (evalRes.scenario && evalRes.scenario.vehicle_mode) === "auto";
+  const weather = (evalRes.scenario && evalRes.scenario.weather) || { precipitation: 0 };
+
+  const now = new Date();
+  const dow = (now.getDay() + 6) % 7; // 0=Mon..6=Sun
+  const isWeekday = dow < 5;
+
+  const rushWeightAt = (hr) => {
+    if (!isAuto) return 0.15;
+    if (!isWeekday) return (hr >= 11 && hr <= 16) ? 0.35 : 0.15;
+    // Gaussian-like morning (8:00) & evening (17:15) rush peaks
+    const mPeak = Math.exp(-Math.pow((hr - 8.0) / 1.15, 2));
+    const ePeak = Math.exp(-Math.pow((hr - 17.25) / 1.35, 2));
+    return Math.min(1.0, 0.22 + 0.78 * Math.max(mPeak, ePeak));
+  };
+
+  const nowHr = now.getHours() + now.getMinutes() / 60;
+  const nowRush = rushWeightAt(nowHr);
+  const offsets = [0, 15, 30, 60];
+
+  const slots = offsets.map((offMin) => {
+    const depDate = new Date(now.getTime() + offMin * 60000);
+    const depHr = depDate.getHours() + depDate.getMinutes() / 60;
+    const rush = rushWeightAt(depHr);
+    const rushDelta = rush - nowRush; // negative = calmer later!
+    const etaFactor = isAuto ? (1.0 + rushDelta * 0.26) : 1.0;
+    const estMin = Math.max(1, Math.round(baseMin * etaFactor));
+    const stressDelta = Math.round(rushDelta * (isAuto ? 32 : 6) + (weather.precipitation > 0.3 ? (offMin >= 30 ? -4 : 0) : 0));
+    const stressPct = Math.max(5, Math.min(92, Math.round(baseStress + stressDelta)));
+    const stressFreePct = 100 - stressPct;
+    const hh = String(depDate.getHours()).padStart(2, "0");
+    const mm = String(depDate.getMinutes()).padStart(2, "0");
+    return {
+      offsetMin: offMin,
+      label: offMin === 0 ? "Jetzt" : `+${offMin} min`,
+      clock: `${hh}:${mm}`,
+      etaMin: estMin,
+      stressPct,
+      stressFreePct,
+      score: estMin + stressPct * 0.35,
+    };
+  });
+
+  let bestSlot = slots[0];
+  for (const s of slots) {
+    if (s.score < bestSlot.score - 1.5) bestSlot = s;
+  }
+  const nowSlot = slots[0];
+  let summary;
+  if (bestSlot.offsetMin === 0) {
+    summary = `Jetzt losfahren ist optimal (${nowSlot.etaMin} min, ${nowSlot.stressFreePct} % stressfrei). Später wird der Verkehr eher dichter.`;
+  } else {
+    const savedMin = Math.max(0, nowSlot.etaMin - bestSlot.etaMin);
+    const savedText = savedMin > 0 ? `sparst du ca. ${savedMin} Min. und ` : "";
+    summary = `Wenn du in ${bestSlot.offsetMin} Min. (${bestSlot.clock} Uhr) startest, ${savedText}sinkt dein Stresslevel von ${nowSlot.stressPct} % auf ${bestSlot.stressPct} % (${bestSlot.stressFreePct} % stressfrei).`;
+  }
+  return { slots, bestOffsetMin: bestSlot.offsetMin, summary };
+}
+
+async function fetchTomTomRoutes(origin, dest, waypoints, vehicleMode, apiKey, fastReroute) {
   if (!apiKey) return [];
   const tMode = vehicleMode === "bike" ? "bicycle" : (vehicleMode === "pedestrian" ? "pedestrian" : "car");
   const useTraffic = vehicleMode === "auto" ? "true" : "false";
   const rType = vehicleMode === "pedestrian" ? "shortest" : "fastest";
-  const maxAlts = fastReroute ? 1 : 2;
-  const url = `https://api.tomtom.com/routing/1/calculateRoute/${origin.lat.toFixed(6)},${origin.lon.toFixed(6)}:${dest.lat.toFixed(6)},${dest.lon.toFixed(6)}/json?traffic=${useTraffic}&routeType=${rType}&maxAlternatives=${maxAlts}&instructionsType=text&language=de-DE&travelMode=${tMode}&computeTravelTimeFor=all&key=${encodeURIComponent(apiKey)}`;
+  const wps = Array.isArray(waypoints) ? waypoints : [];
+  const maxAlts = (fastReroute || wps.length > 0) ? 1 : 2;
+  const allPts = [origin, ...wps, dest];
+  const locStr = allPts.map((p) => `${p.lat.toFixed(6)},${p.lon.toFixed(6)}`).join(":");
+  const url = `https://api.tomtom.com/routing/1/calculateRoute/${locStr}/json?traffic=${useTraffic}&routeType=${rType}&maxAlternatives=${maxAlts}&instructionsType=text&language=de-DE&travelMode=${tMode}&computeTravelTimeFor=all&key=${encodeURIComponent(apiKey)}`;
   try {
     const data = await fetchJson(url);
     const ttRoutes = data.routes || [];
     const out = [];
     for (const tr of ttRoutes) {
-      const pts = (tr.legs && tr.legs[0] && tr.legs[0].points) || [];
-      if (pts.length < 2) continue;
-      const coordinates = pts.map((p) => [p.longitude, p.latitude]);
+      const coordinates = [];
+      for (const leg of (tr.legs || [])) {
+        for (const p of (leg.points || [])) {
+          coordinates.push([p.longitude, p.latitude]);
+        }
+      }
+      if (coordinates.length < 2) continue;
       const sum = tr.summary || {};
       const instrs = (tr.guidance && tr.guidance.instructions) || [];
       const topRoads = [];
@@ -493,6 +782,7 @@ export async function runTatarusPreSimulation({
   destText,
   originCoord = null,
   destCoord = null,
+  waypoints = [],
   fastReroute = false,
   vehicleMode = "auto",
   tomtomKey = "",
@@ -505,10 +795,21 @@ export async function runTatarusPreSimulation({
     ? { lat: destCoord.lat, lon: destCoord.lon, label: destCoord.label || destText || "Ziel" }
     : await geocodeAddress(destText, gps);
 
+  const resolvedWaypoints = [];
+  for (const wp of (Array.isArray(waypoints) ? waypoints : [])) {
+    if (wp && wp.lat !== undefined && wp.lon !== undefined) {
+      resolvedWaypoints.push({ lat: Number(wp.lat), lon: Number(wp.lon), label: wp.label || "Zwischenstopp" });
+    } else if (typeof wp === "string" && wp.trim()) {
+      try {
+        resolvedWaypoints.push(await geocodeAddress(wp.trim(), gps));
+      } catch (_) {}
+    }
+  }
+
   const hasTomTom = Boolean((tomtomKey || "").trim());
   let rawRoutes = [];
   if (hasTomTom) {
-    rawRoutes = await fetchTomTomRoutes(origin, dest, vehicleMode, tomtomKey.trim(), fastReroute);
+    rawRoutes = await fetchTomTomRoutes(origin, dest, resolvedWaypoints, vehicleMode, tomtomKey.trim(), fastReroute);
   }
   if (rawRoutes.length === 0) {
     const profileUrl = vehicleMode === "bike"
@@ -517,8 +818,10 @@ export async function runTatarusPreSimulation({
         ? "https://routing.openstreetmap.de/routed-foot/route/v1/driving"
         : "https://routing.openstreetmap.de/routed-car/route/v1/driving");
 
-    const alts = fastReroute ? 2 : 3;
-    const osrmUrl = `${profileUrl}/${origin.lon.toFixed(6)},${origin.lat.toFixed(6)};${dest.lon.toFixed(6)},${dest.lat.toFixed(6)}?alternatives=${alts}&overview=full&steps=true&geometries=geojson`;
+    const alts = (fastReroute || resolvedWaypoints.length > 0) ? 1 : 3;
+    const allPts = [origin, ...resolvedWaypoints, dest];
+    const osrmCoords = allPts.map((p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join(";");
+    const osrmUrl = `${profileUrl}/${osrmCoords}?alternatives=${alts}&overview=full&steps=true&geometries=geojson`;
     const osrm = await fetchJson(osrmUrl);
     rawRoutes = osrm.routes || [];
   }
@@ -574,18 +877,20 @@ export async function runTatarusPreSimulation({
     const maneuvers = r.fromTomTom ? (r.maneuvers || []) : [];
     const topRoads = r.fromTomTom ? (r.topRoads || []) : [];
     if (!r.fromTomTom) {
-      const steps = (r.legs && r.legs[0] && r.legs[0].steps) || [];
-      for (const st of steps) {
-        const rd = (st.ref || st.name || "").trim();
-        if (rd && !topRoads.includes(rd) && st.distance > 400) topRoads.push(rd);
-        if (st.maneuver && st.maneuver.location) {
-          maneuvers.push({
-            instruction: formatManeuverDe(st),
-            road: rd,
-            distance_m: Math.round(st.distance || 0),
-            lon: st.maneuver.location[0],
-            lat: st.maneuver.location[1],
-          });
+      const legs = r.legs || [];
+      for (const leg of legs) {
+        for (const st of (leg.steps || [])) {
+          const rd = (st.ref || st.name || "").trim();
+          if (rd && !topRoads.includes(rd) && st.distance > 400) topRoads.push(rd);
+          if (st.maneuver && st.maneuver.location) {
+            maneuvers.push({
+              instruction: formatManeuverDe(st),
+              road: rd,
+              distance_m: Math.round(st.distance || 0),
+              lon: st.maneuver.location[0],
+              lat: st.maneuver.location[1],
+            });
+          }
         }
       }
     }
@@ -826,6 +1131,7 @@ export async function runTatarusPreSimulation({
       destination: dest.label,
       origin_coord: [origin.lon, origin.lat],
       destination_coord: [dest.lon, dest.lat],
+      waypoints: resolvedWaypoints,
       bbox: [minLon, minLat, maxLon, maxLat],
       vehicle_mode: vehicleMode,
       live_traffic_active: hasTomTom && (liveFlowHits > 0 || totalLiveIncidents > 0),

@@ -137,3 +137,16 @@ Im Einstellungsmenü kannst du die Stimme von VIVIA individuell anpassen:
   VIVIA berücksichtigt reale Open-Meteo-Wetterdaten (Niederschlag, Sichtweite) und amtliche DWD-Warnungen entlang der Strecke.
 - **Wie komme ich aus Google Street View 360° zurück zu VIVIA?**  
   Google Street View 360° öffnet sich sauber in der externen Google-Maps-/Browser-App – über die normale Android-Zurück-Taste bist du sofort wieder in VIVIA.
+
+
+---
+
+## 10. Neu in VIVIA v1.1 – Komfort- & Prospektions-Funktionen
+
+- **🏪 Geschäfte & Orte antippen:** Tippe auf ein Symbol auf der Karte (z. B. *dm*, *Rewe*, *Deichmann*, *Café*, *Bahnhof*), um Öffnungszeiten, Adresse, Etage, Telefon, Website und Barrierefreiheit zu sehen – und das Ziel direkt zu starten, als Zwischenstopp hinzuzufügen oder per **`⭐ Merken`** zu speichern.
+- **⭐ Zuhause, Arbeit & Favoriten (1-Tap):** Über die Schnellleiste unter dem Suchfeld startest du mit einem Tipp direkt nach **🏠 Zuhause**, zur **💼 Arbeit** oder zu deinen gemerkten Orten. Verwalten kannst du alles unter **`⚙ → ⭐ Favoriten`**.
+- **⛽ Schnell-Suche in der Nähe:** Tippe auf **`⛽ Tanken`**, **`⚡ Laden`**, **`🅿️ Parken`**, **`☕ Pause`** oder **`💊 Apotheke`** – VIVIA markiert die nächsten Treffer auf der Karte inkl. Entfernung & Öffnungszeiten und lässt dich jeden Treffer direkt als Ziel oder **Zwischenstopp** übernehmen.
+- **➕ Zwischenstopps (Multi-Stopp):** Füge über **`+ Stopp`** (in der Suchleiste oder direkt im Karten-/POI-Popup) bis zu 4 Zwischenstopps hinzu.
+- **⏱ „Wann am entspanntesten losfahren?“:** In der Routenübersicht vergleicht VIVIA automatisch **Jetzt**, **+15 min**, **+30 min** und **+60 min** und empfiehlt dir die entspannteste Abfahrtszeit.
+- **🚦 Live-Tempolimit & 500-m-Vorwarnung:** Während der Autofahrt zeigt dir das HUD das aktuelle Tempolimit an und warnt dich 500 Meter vor jeder Baustelle oder Sperrung rechtzeitig per Sprachansage.
+- **📊 Mein VIVIA-Fahrtenbuch:** Unter **`⚙ → 📊 Fahrtenbuch`** siehst du alle abgeschlossenen Fahrten, wie genau VIVIA die Fahrzeit vorhergesagt hat und welche Strecken das TACMR-Gedächtnis bereits gelernt hat.

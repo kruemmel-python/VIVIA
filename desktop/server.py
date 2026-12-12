@@ -296,6 +296,7 @@ class NavigatorHandler(http.server.SimpleHTTPRequestHandler):
                     hour=hour,
                     extra_incident_min=extra_incident,
                     tomtom_api_key="" if body.get("client_tomtom") else tomtom_api_key,
+                    waypoints=body.get("waypoints") or [],
                 )
 
                 # Merge browser-fetched TomTom Live Traffic Flow & Incidents (verified via Edge TLS!)

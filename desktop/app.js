@@ -2,7 +2,7 @@
  * Bridges the real geographic MapLibre/Three.js map with the native C++20 TATARUS SDK.
  */
 
-import { buildManeuverTimeline, TatarusGeoMap } from "./nav_map.js";
+import { buildIncidentTimeline, buildManeuverTimeline, TatarusGeoMap } from "./nav_map.js";
 
 const state = {
   scenario: null,
@@ -11,6 +11,24 @@ const state = {
   extraIncidentMin: 0,
   manualWeather: false,
   tomtomApiKey: localStorage.getItem("tatarus_tomtom_key") || "",
+  waypoints: [],
+  activeNearbyCat: null,
+  favorites: (() => {
+    try {
+      const f = JSON.parse(localStorage.getItem("vivia_desk_favorites_v1") || "{}");
+      return { home: f.home || "", work: f.work || "", places: Array.isArray(f.places) ? f.places : [] };
+    } catch (_) {
+      return { home: "", work: "", places: [] };
+    }
+  })(),
+  tripLog: (() => {
+    try {
+      const arr = JSON.parse(localStorage.getItem("vivia_desk_logbook_v1") || "[]");
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) {
+      return [];
+    }
+  })(),
   tts: {
     engine: localStorage.getItem("tatarus_tts_engine") || "auto",
     voice: localStorage.getItem("tatarus_tts_voice") || "de",
@@ -203,6 +221,49 @@ async function openStreetViewAt(lat, lon, label) {
 const geoMap = new TatarusGeoMap("geoMap", {
   onError: (msg) => showAlert(msg),
   onCameraModeChanged: (mode) => setActiveCamButton(mode),
+  onPoiLookup: async (lat, lon, poiName, updateDetails) => {
+    const details = {};
+    const qName = (poiName || "").trim();
+    if (qName) {
+      try {
+        const vb = `${(lon - 0.004).toFixed(5)},${(lat + 0.003).toFixed(5)},${(lon + 0.004).toFixed(5)},${(lat - 0.003).toFixed(5)}`;
+        const resp = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(qName)}&viewbox=${vb}&bounded=1&extratags=1&addressdetails=1&format=json&limit=5&accept-language=de`);
+        if (resp.ok) {
+          const data = await resp.json();
+          if (Array.isArray(data) && data.length > 0) {
+            let best = data[0], bestD = Infinity;
+            for (const it of data) {
+              const d = Math.hypot(parseFloat(it.lon) - lon, parseFloat(it.lat) - lat);
+              if (d < bestD) { bestD = d; best = it; }
+            }
+            const xt = best.extratags || {};
+            const a = best.address || {};
+            if (xt.opening_hours) details.opening_hours = xt.opening_hours;
+            const street = [a.road || a.pedestrian || a.footway || "", a.house_number || ""].filter(Boolean).join(" ").trim();
+            const city = [a.postcode || "", a.city || a.town || a.village || ""].filter(Boolean).join(" ").trim();
+            const addr = [street, city].filter(Boolean).join(", ").trim();
+            if (addr) details.address = addr;
+            if (xt.phone || xt["contact:phone"]) details.phone = xt.phone || xt["contact:phone"];
+            if (xt.website || xt["contact:website"]) details.website = xt.website || xt["contact:website"];
+            if (xt.wheelchair) details.wheelchair = xt.wheelchair;
+            if (xt.level !== undefined) details.level = String(xt.level);
+            if (xt.cuisine) details.cuisine = String(xt.cuisine).replace(/;/g, ", ");
+            if (xt.operator) details.operator = xt.operator;
+            if (xt.description) details.description = String(xt.description).slice(0, 140);
+            if (best.type && best.type !== "yes") details.category_sub = best.type;
+          }
+        }
+      } catch (_) {}
+    }
+    if (!details.address) {
+      try {
+        const r = await fetch(`/api/nav/reverse?lat=${lat}&lon=${lon}`);
+        const d = await r.json();
+        if (d.label) details.address = d.label;
+      } catch (_) {}
+    }
+    updateDetails(details);
+  },
   onMapPick: async (lat, lon, updateLabel) => {
     try {
       const r = await fetch(`/api/nav/reverse?lat=${lat}&lon=${lon}`);
@@ -222,6 +283,8 @@ const geoMap = new TatarusGeoMap("geoMap", {
     showAlert(`Zielpunkt aus Karte gewählt: ${label}`, 2800);
     runVirtualEvaluation(true, true);
   },
+  onAddWaypoint: (lat, lon, label) => addDeskWaypoint({ lat, lon, label }),
+  onSaveFavorite: (lat, lon, label, icon) => saveDeskFavorite({ name: label, icon: icon || "⭐", lat, lon }),
   onOpenStreetView: (lat, lon, label) => openStreetViewAt(lat, lon, label),
 });
 
@@ -437,6 +500,7 @@ async function runVirtualEvaluation(animateProbes = true, fitRoute = true) {
       manual_weather: state.manualWeather,
       extra_incident_min: state.extraIncidentMin,
       tomtom_api_key: state.tomtomApiKey,
+      waypoints: state.waypoints,
     };
 
     let res = await apiPost("/api/nav/evaluate", payload);
@@ -474,6 +538,9 @@ async function runVirtualEvaluation(animateProbes = true, fitRoute = true) {
 
     geoMap.setVehicleType(els.vehicleSelect.value);
     geoMap.setScenario(state.scenario, state.evaluation, state.selectedRouteId, fitRoute);
+    geoMap.setWaypointMarkers(state.scenario.waypoints || state.waypoints);
+    const depBox = document.getElementById("deskDepAdvisorBox");
+    if (depBox) depBox.classList.add("hidden");
 
     renderRouteCards();
     renderLiveWeatherAndTraffic(res.scenario);
@@ -952,6 +1019,7 @@ function startDrive() {
     els.hudProgress.textContent = `${Math.round(state.drive.targetProgress * 100)} %`;
     els.hudSpeed.textContent = `${Math.round(actualSpeed)} / ${Math.round(evalSeg.predicted_speed_kmh)} km/h`;
     els.hudTime.textContent = `${state.drive.elapsedMin.toFixed(1)} / ${evalRoute.predictive_eta_min.toFixed(1)} min`;
+    updateDeskSpeedAndHazard(routeObj, seg, currDistMeters, actualSpeed);
 
     if (segIdx !== state.drive.lastStepSeg && !state.drive.tatarusBusy && (nowMs - state.drive.lastTatarusStepMs > 1500)) {
       state.drive.lastStepSeg = segIdx;
@@ -1014,6 +1082,7 @@ async function finishDrive(routeObj, evalRoute) {
       renderTelemetry(res.tatarus, state.evaluation);
       renderTacmrList(res.tacmr_entries || []);
     }
+    recordDeskTrip(routeObj, evalRoute);
   } catch (err) {
     showAlert(`Fehler beim Abschließen der Fahrt: ${err.message}`);
   }
@@ -1271,3 +1340,346 @@ if (state.tomtomApiKey) {
 updateContextLabels();
 requestAnimationFrame(animationLoop);
 runVirtualEvaluation(true, true);
+
+
+// ---------------------------------------------------------------------------
+// VIVIA v1.1 Desktop Features: Favorites, Nearby Search, Waypoints,
+// Departure Advisor, Live Speed Limit & 500m Hazard Warning, TACMR Logbook
+// ---------------------------------------------------------------------------
+let deskIncidentTimeline = [];
+let deskLastIncidentRouteId = null;
+
+function persistDeskFavorites() {
+  try { localStorage.setItem("vivia_desk_favorites_v1", JSON.stringify(state.favorites)); } catch (_) {}
+}
+
+function saveDeskFavorite(place) {
+  if (!place || !place.name) return;
+  if (!state.favorites.places.some((p) => p.name.toLowerCase() === place.name.toLowerCase())) {
+    state.favorites.places.unshift({ id: Date.now(), name: place.name, icon: place.icon || "⭐", lat: place.lat, lon: place.lon });
+    if (state.favorites.places.length > 20) state.favorites.places.length = 20;
+    persistDeskFavorites();
+    renderDeskFavorites();
+    showAlert(`⭐ "${place.name}" zu Favoriten hinzugefügt`, 2500);
+  }
+}
+
+function renderDeskFavorites() {
+  const extra = document.getElementById("deskExtraFavs");
+  if (extra) {
+    extra.innerHTML = "";
+    for (const fav of state.favorites.places.slice(0, 6)) {
+      const b = document.createElement("button");
+      b.className = "vq-chip vq-fav";
+      b.textContent = `${fav.icon || "⭐"} ${fav.name}`;
+      b.addEventListener("click", () => {
+        els.destInput.value = (fav.lat !== undefined && fav.lon !== undefined)
+          ? `${fav.name} [${Number(fav.lat).toFixed(5)}, ${Number(fav.lon).toFixed(5)}]`
+          : fav.name;
+        runVirtualEvaluation(true, true);
+      });
+      extra.appendChild(b);
+    }
+  }
+  const hIn = document.getElementById("deskFavHomeInput");
+  const wIn = document.getElementById("deskFavWorkInput");
+  if (hIn) hIn.value = state.favorites.home || "";
+  if (wIn) wIn.value = state.favorites.work || "";
+  const list = document.getElementById("deskFavList");
+  if (list) {
+    list.innerHTML = state.favorites.places.length
+      ? ""
+      : `<div class="desk-lb-card" style="color:#94a3b8;">Noch keine Orte gemerkt. Klicke ein Geschäft auf der Karte an und wähle „⭐ Merken“.</div>`;
+    for (const fav of state.favorites.places) {
+      const row = document.createElement("div");
+      row.className = "desk-lb-card";
+      row.style.cssText = "display:flex;justify-content:space-between;align-items:center;";
+      row.innerHTML = `<span>${fav.icon || "⭐"} <strong>${fav.name}</strong></span><div><button class="btn btn-small df-go">Ziel</button> <button class="btn btn-small df-del" style="color:#fca5a5;">✕</button></div>`;
+      row.querySelector(".df-go").addEventListener("click", () => {
+        els.settingsModal.classList.add("hidden");
+        els.destInput.value = `${fav.name} [${Number(fav.lat).toFixed(5)}, ${Number(fav.lon).toFixed(5)}]`;
+        runVirtualEvaluation(true, true);
+      });
+      row.querySelector(".df-del").addEventListener("click", () => {
+        state.favorites.places = state.favorites.places.filter((p) => p.id !== fav.id);
+        persistDeskFavorites();
+        renderDeskFavorites();
+      });
+      list.appendChild(row);
+    }
+  }
+}
+
+function openDeskTab(tabId) {
+  document.querySelectorAll(".desk-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabId));
+  document.querySelectorAll(".desk-tab-pane").forEach((p) => p.classList.toggle("hidden", p.id !== tabId));
+  if (tabId === "deskTabLogbook") renderDeskLogbook();
+  if (tabId === "deskTabFavs") renderDeskFavorites();
+}
+document.querySelectorAll(".desk-tab").forEach((b) => b.addEventListener("click", () => openDeskTab(b.dataset.tab)));
+
+const deskChipHome = document.getElementById("deskChipHome");
+if (deskChipHome) {
+  deskChipHome.addEventListener("click", () => {
+    if (state.favorites.home) {
+      els.destInput.value = state.favorites.home;
+      runVirtualEvaluation(true, true);
+    } else {
+      els.settingsModal.classList.remove("hidden");
+      openDeskTab("deskTabFavs");
+      showAlert("Bitte zuerst Zuhause-Adresse speichern", 2600);
+    }
+  });
+}
+const deskChipWork = document.getElementById("deskChipWork");
+if (deskChipWork) {
+  deskChipWork.addEventListener("click", () => {
+    if (state.favorites.work) {
+      els.destInput.value = state.favorites.work;
+      runVirtualEvaluation(true, true);
+    } else {
+      els.settingsModal.classList.remove("hidden");
+      openDeskTab("deskTabFavs");
+      showAlert("Bitte zuerst Arbeitsadresse speichern", 2600);
+    }
+  });
+}
+const btnDeskSaveHomeWork = document.getElementById("btnDeskSaveHomeWork");
+if (btnDeskSaveHomeWork) {
+  btnDeskSaveHomeWork.addEventListener("click", () => {
+    state.favorites.home = (document.getElementById("deskFavHomeInput").value || "").trim();
+    state.favorites.work = (document.getElementById("deskFavWorkInput").value || "").trim();
+    persistDeskFavorites();
+    showAlert("🏠 Zuhause & 💼 Arbeit gespeichert ✓", 2400);
+  });
+}
+
+// Multi-Stop Waypoints (Desktop)
+function renderDeskWaypoints() {
+  const wrap = document.getElementById("deskWaypointChips");
+  if (!wrap) return;
+  if (!state.waypoints.length) {
+    wrap.classList.add("hidden");
+    wrap.innerHTML = "";
+    geoMap.setWaypointMarkers([]);
+    return;
+  }
+  wrap.classList.remove("hidden");
+  wrap.innerHTML = "";
+  state.waypoints.forEach((wp, idx) => {
+    const el = document.createElement("span");
+    el.className = "vq-wp";
+    el.innerHTML = `<span>${idx + 1}. ${wp.label}</span><button title="Entfernen">×</button>`;
+    el.querySelector("button").addEventListener("click", () => {
+      state.waypoints.splice(idx, 1);
+      renderDeskWaypoints();
+      runVirtualEvaluation(true, true);
+    });
+    wrap.appendChild(el);
+  });
+  geoMap.setWaypointMarkers(state.waypoints);
+}
+
+function addDeskWaypoint(wp) {
+  if (!wp || !wp.label) return;
+  if (state.waypoints.length >= 4) { showAlert("Maximal 4 Zwischenstopps möglich", 2200); return; }
+  state.waypoints.push(wp);
+  renderDeskWaypoints();
+  showAlert(`➕ Zwischenstopp ${state.waypoints.length}: ${wp.label}`, 2400);
+  runVirtualEvaluation(true, true);
+}
+
+const btnAddStopDesk = document.getElementById("btnAddStopDesk");
+if (btnAddStopDesk) {
+  btnAddStopDesk.addEventListener("click", () => {
+    const addr = window.prompt("Zwischenstopp eingeben (z. B. Tankstelle, Adresse oder Ort):");
+    if (addr && addr.trim()) addDeskWaypoint({ label: addr.trim() });
+  });
+}
+
+// Nearby Category Search (Desktop)
+const DESK_CATS = {
+  fuel: { icon: "⛽", label: "Tanken", q: "Tankstelle", sub: "fuel" },
+  charging: { icon: "⚡", label: "Laden", q: "Ladestation", sub: "charging_station" },
+  parking: { icon: "🅿️", label: "Parken", q: "Parkhaus", sub: "parking" },
+  cafe: { icon: "☕", label: "Pause", q: "Cafe", sub: "cafe" },
+  pharmacy: { icon: "💊", label: "Apotheke", q: "Apotheke", sub: "pharmacy" },
+};
+document.querySelectorAll(".desk-cat-chip").forEach((chip) => {
+  chip.addEventListener("click", async () => {
+    const catId = chip.dataset.cat;
+    const bar = document.getElementById("deskNearbyBar");
+    if (state.activeNearbyCat === catId) {
+      state.activeNearbyCat = null;
+      chip.classList.remove("active");
+      if (bar) bar.classList.add("hidden");
+      geoMap.clearNearbyMarkers();
+      return;
+    }
+    document.querySelectorAll(".desk-cat-chip").forEach((c) => c.classList.remove("active"));
+    chip.classList.add("active");
+    state.activeNearbyCat = catId;
+    const cat = DESK_CATS[catId] || DESK_CATS.fuel;
+    const c = geoMap.map ? geoMap.map.getCenter() : { lat: 51.3455, lng: 12.3821 };
+    const vb = `${(c.lng - 0.045).toFixed(5)},${(c.lat + 0.032).toFixed(5)},${(c.lng + 0.045).toFixed(5)},${(c.lat - 0.032).toFixed(5)}`;
+    showAlert(`Suche ${cat.icon} ${cat.label} im Kartenausschnitt…`, 1800);
+    let items = [];
+    try {
+      const r = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(cat.q)}&viewbox=${vb}&bounded=1&extratags=1&addressdetails=1&format=json&limit=7&accept-language=de`);
+      if (r.ok) {
+        const data = await r.json();
+        items = (Array.isArray(data) ? data : []).map((it) => {
+          const xt = it.extratags || {};
+          return {
+            name: it.name || String(it.display_name || cat.label).split(",")[0],
+            lat: parseFloat(it.lat),
+            lon: parseFloat(it.lon),
+            opening_hours: xt.opening_hours || "",
+            phone: xt.phone || xt["contact:phone"] || "",
+            website: xt.website || xt["contact:website"] || "",
+            sub: cat.sub,
+          };
+        });
+      }
+    } catch (_) {}
+    if (!items.length) {
+      if (bar) bar.classList.add("hidden");
+      geoMap.clearNearbyMarkers();
+      showAlert(`Keine Treffer für ${cat.label} im Kartenausschnitt`, 2600);
+      return;
+    }
+    geoMap.setNearbyMarkers(items, cat.icon);
+    if (bar) {
+      bar.innerHTML = "";
+      for (const it of items) {
+        const card = document.createElement("div");
+        card.className = "dnb-item";
+        card.innerHTML = `<span>${cat.icon} <strong>${it.name}</strong>${it.opening_hours ? ` · <span style="color:#6ee7b7;">${it.opening_hours}</span>` : ""}</span><button class="btn btn-small dnb-stop">+ Stopp</button><button class="btn btn-small dnb-go">Ziel</button>`;
+        card.querySelector(".dnb-stop").addEventListener("click", () => addDeskWaypoint({ lat: it.lat, lon: it.lon, label: it.name }));
+        card.querySelector(".dnb-go").addEventListener("click", () => {
+          bar.classList.add("hidden");
+          geoMap.clearNearbyMarkers();
+          els.destInput.value = `${it.name} [${it.lat.toFixed(5)}, ${it.lon.toFixed(5)}]`;
+          runVirtualEvaluation(true, true);
+        });
+        bar.appendChild(card);
+      }
+      bar.classList.remove("hidden");
+    }
+  });
+});
+
+// Best Departure Time Advisor (Desktop)
+const btnDeskDepAdvisor = document.getElementById("btnDeskDepAdvisor");
+if (btnDeskDepAdvisor) {
+  btnDeskDepAdvisor.addEventListener("click", () => {
+    const box = document.getElementById("deskDepAdvisorBox");
+    if (!box || !state.evaluation) return;
+    if (!box.classList.contains("hidden")) { box.classList.add("hidden"); return; }
+    const bestR = state.evaluation.routes.find((r) => r.id === state.selectedRouteId) || state.evaluation.routes[0];
+    if (!bestR) return;
+    const baseMin = Number(bestR.predictive_eta_min || 20);
+    const baseStress = Number((bestR.biology && bestR.biology.stress_level_pct) || 15);
+    const curHr = parseFloat(els.hourRange.value);
+    const wd = parseInt(els.weekdaySelect.value, 10);
+    const isAuto = els.vehicleSelect.value === "auto";
+    const rushAt = (h) => {
+      if (!isAuto) return 0.15;
+      if (wd >= 5) return (h >= 11 && h <= 16) ? 0.35 : 0.15;
+      return Math.min(1, 0.22 + 0.78 * Math.max(Math.exp(-((h - 8.0) / 1.15) ** 2), Math.exp(-((h - 17.25) / 1.35) ** 2)));
+    };
+    const r0 = rushAt(curHr);
+    const slots = [0, 15, 30, 60].map((off) => {
+      const nh = (curHr + off / 60) % 24;
+      const rd = rushAt(nh) - r0;
+      const eta = Math.max(1, Math.round(baseMin * (isAuto ? 1 + rd * 0.26 : 1)));
+      const st = Math.max(5, Math.min(92, Math.round(baseStress + rd * (isAuto ? 32 : 6))));
+      return { off, label: off === 0 ? "Jetzt" : `+${off}m`, eta, st, sf: 100 - st, score: eta + st * 0.35 };
+    });
+    let opt = slots[0];
+    for (const s of slots) if (s.score < opt.score - 1.5) opt = s;
+    const msg = opt.off === 0
+      ? `Jetzt losfahren ist optimal (${slots[0].eta} min, ${slots[0].sf} % stressfrei).`
+      : `Wenn du in ${opt.off} Min. startest, sparst du ${Math.max(0, slots[0].eta - opt.eta)} Min. und dein Stresslevel sinkt von ${slots[0].st} % auf ${opt.st} %.`;
+    box.innerHTML = `<div class="desk-dep-grid">${slots.map((s) => `<div class="desk-dep-slot ${s.off === opt.off ? "best" : ""}"><div>${s.label}</div><strong>${s.eta} min</strong><div style="color:${s.sf >= 75 ? "#34d399" : "#fbbf24"};">${s.sf}% frei</div></div>`).join("")}</div><div style="font-size:11.5px;color:#cbd5e1;">⏱ ${msg}</div>`;
+    box.classList.remove("hidden");
+    speakText(msg);
+  });
+}
+
+// Live Speed-Limit Sign & 500m Hazard Voice Warning (Desktop)
+function updateDeskSpeedAndHazard(routeObj, seg, currDistMeters, liveSpeedKmh) {
+  const sign = document.getElementById("deskSpeedSign");
+  if (sign) {
+    if (els.vehicleSelect.value !== "auto") {
+      sign.classList.add("hidden");
+    } else {
+      sign.classList.remove("hidden");
+      const std = [30, 50, 60, 70, 80, 100, 120, 130];
+      const raw = (seg && seg.speed_limit_kmh) || 50;
+      const lim = std.reduce((a, b) => (Math.abs(b - raw) < Math.abs(a - raw) ? b : a), 50);
+      sign.textContent = String(lim);
+      sign.classList.toggle("over", liveSpeedKmh > lim + 5);
+    }
+  }
+  if (deskLastIncidentRouteId !== routeObj.id) {
+    deskLastIncidentRouteId = routeObj.id;
+    deskIncidentTimeline = buildIncidentTimeline(routeObj.geometry, routeObj.incidents || []);
+  }
+  for (const inc of deskIncidentTimeline) {
+    if (inc.warned500) continue;
+    const dAhead = inc.routeDistMeters - currDistMeters;
+    if (dAhead > 30 && dAhead <= 550) {
+      inc.warned500 = true;
+      const lbl = inc.type === "roadworks" ? "Baustelle" : (inc.type === "closure" ? "Straßensperrung" : "Verkehrsstörung");
+      const rDist = Math.max(100, Math.round(dAhead / 50) * 50);
+      showAlert(`⚠ In ${rDist} m: ${lbl} · ${inc.title || "Vorsicht voraus"}`, 6000);
+      speakText(`Achtung: In ${rDist} Metern ${lbl} auf deiner Strecke.`);
+      break;
+    }
+  }
+}
+
+// TACMR Trip Logbook (Desktop)
+function recordDeskTrip(routeObj, evalRoute) {
+  const item = {
+    id: Date.now(),
+    ts: new Date().toISOString(),
+    dest: (state.scenario && state.scenario.destination) || els.destInput.value.trim(),
+    route: routeObj.name,
+    km: evalRoute.distance_km,
+    pred: Math.round(evalRoute.predictive_eta_min),
+    act: Math.round(state.drive.elapsedMin || evalRoute.predictive_eta_min),
+    sf: Math.round((evalRoute.biology && evalRoute.biology.stress_free_pct) || 85),
+    mode: els.vehicleSelect.value,
+  };
+  state.tripLog.unshift(item);
+  if (state.tripLog.length > 60) state.tripLog.length = 60;
+  try { localStorage.setItem("vivia_desk_logbook_v1", JSON.stringify(state.tripLog)); } catch (_) {}
+}
+
+function renderDeskLogbook() {
+  const stats = document.getElementById("deskLogbookStats");
+  const list = document.getElementById("deskLogbookList");
+  const n = state.tripLog.length;
+  const avgSf = n ? Math.round(state.tripLog.reduce((s, t) => s + t.sf, 0) / n) : 0;
+  const avgAcc = n ? Math.round(state.tripLog.reduce((s, t) => s + Math.max(0, 1 - Math.abs(t.act - t.pred) / Math.max(1, t.pred)) * 100, 0) / n) : 0;
+  if (stats) {
+    stats.innerHTML = `<div class="desk-lb-stat"><strong>${n}</strong><span>Fahrten</span></div><div class="desk-lb-stat"><strong>${avgAcc ? avgAcc + "%" : "–"}</strong><span>Genauigkeit</span></div><div class="desk-lb-stat"><strong>${avgSf ? avgSf + "%" : "–"}</strong><span>Ø Stressfrei</span></div>`;
+  }
+  if (list) {
+    list.innerHTML = n
+      ? state.tripLog.slice(0, 20).map((t) => `<div class="desk-lb-card"><strong>${t.dest}</strong> · <span style="color:#38bdf8;">${t.sf}% stressfrei</span><div style="color:#94a3b8;">${new Date(t.ts).toLocaleString("de-DE")} · ${t.km} km · Prognose ${t.pred}m vs. Ist ${t.act}m</div></div>`).join("")
+      : `<div class="desk-lb-card" style="color:#94a3b8;">Noch keine abgeschlossenen Fahrten im Fahrtenbuch.</div>`;
+  }
+}
+const btnDeskClearLog = document.getElementById("btnDeskClearLog");
+if (btnDeskClearLog) {
+  btnDeskClearLog.addEventListener("click", () => {
+    state.tripLog = [];
+    try { localStorage.setItem("vivia_desk_logbook_v1", "[]"); } catch (_) {}
+    renderDeskLogbook();
+  });
+}
+
+renderDeskFavorites();
