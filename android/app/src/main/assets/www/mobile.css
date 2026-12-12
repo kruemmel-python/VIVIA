@@ -65,7 +65,16 @@ html, body {
   z-index: 20;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.search-card,
+.mode-chips,
+.quick-strip,
+.search-results,
+.nearby-results {
+  pointer-events: auto;
 }
 
 .search-card {
@@ -212,16 +221,16 @@ html, body {
 .fab-stack {
   position: fixed;
   right: 10px;
-  top: 244px;
-  z-index: 15;
+  top: 274px;
+  z-index: 24;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
 }
 
 .fab {
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   border-radius: 50%;
   background: var(--surface);
   border: 1px solid var(--border);
