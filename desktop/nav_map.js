@@ -628,8 +628,66 @@ export class TatarusGeoMap {
           },
           labelLayerId
         );
+
+        // Full OpenFreeMap POIs (shops, transit, cafés, pharmacies, packstations) on Dark Map too!
+        this.map.addLayer({
+          id: "tatarus-dark-poi-dots",
+          source: "openfreemap-buildings",
+          "source-layer": "poi",
+          type: "circle",
+          minzoom: 14,
+          filter: ["has", "name"],
+          paint: {
+            "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 3.2, 17, 5.5],
+            "circle-color": [
+              "match",
+              ["get", "class"],
+              ["railway", "bus", "transit", "aerialway"], "#38bdf8",
+              ["shop", "grocery", "clothing_store", "chemist", "books", "shoes"], "#a78bfa",
+              ["cafe", "restaurant", "fast_food", "bar", "pub", "bakery"], "#fbbf24",
+              ["hospital", "doctors", "pharmacy"], "#f43f5e",
+              ["park", "garden", "cemetery"], "#34d399",
+              ["fuel", "parking"], "#60a5fa",
+              "#94a3b8"
+            ],
+            "circle-stroke-color": "#09111f",
+            "circle-stroke-width": 1.4,
+            "circle-opacity": 0.92,
+          },
+        });
+
+        this.map.addLayer({
+          id: "tatarus-dark-poi-labels",
+          source: "openfreemap-buildings",
+          "source-layer": "poi",
+          type: "symbol",
+          minzoom: 14.3,
+          filter: ["has", "name"],
+          layout: {
+            "text-field": ["coalesce", ["get", "name:de"], ["get", "name:latin"], ["get", "name"]],
+            "text-font": ["Open Sans Regular"],
+            "text-size": ["interpolate", ["linear"], ["zoom"], 14.3, 10.5, 17, 12.5],
+            "text-offset": [0, 0.9],
+            "text-anchor": "top",
+            "text-max-width": 9,
+            "text-optional": true,
+          },
+          paint: {
+            "text-color": [
+              "match",
+              ["get", "class"],
+              ["railway", "bus", "transit"], "#7dd3fc",
+              ["shop", "grocery", "clothing_store", "chemist", "books", "shoes"], "#ddd6fe",
+              ["cafe", "restaurant", "fast_food", "bar", "pub", "bakery"], "#fde68a",
+              ["hospital", "doctors", "pharmacy"], "#fda4af",
+              "#e2e8f0"
+            ],
+            "text-halo-color": "#09111f",
+            "text-halo-width": 1.6,
+          },
+        });
       } catch (err) {
-        console.warn("[TATARUS Map] 3D-Gebäude-Layer übersprungen:", err);
+        console.warn("[TATARUS Map] 3D-Gebäude/POI-Layer übersprungen:", err);
       }
     }
   }
@@ -1074,7 +1132,7 @@ export class TatarusGeoMap {
         [point.x + pad, point.y + pad],
       ]);
       for (const f of feats) {
-        if (!f || !f.layer || f.layer.type !== "symbol") continue;
+        if (!f || !f.layer || (f.layer.type !== "symbol" && f.layer.type !== "circle")) continue;
         const sl = String(f.sourceLayer || "").toLowerCase();
         const lid = String(f.layer.id || "").toLowerCase();
         if (sl.includes("place") || sl.includes("transportation_name") || sl.includes("water") || sl.includes("boundary")) {
